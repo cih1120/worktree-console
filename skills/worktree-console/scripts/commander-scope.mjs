@@ -69,7 +69,7 @@ export const legacyEntry = (r) => isRecord(r) && !("host" in r) && absolute(r.ta
 // A notes README naming a state folder (`state: <path>` or 「待辦正本：魔改版任務 <path>」) makes them one owner.
 const STATE_LINE = /^state:[ \t]*(\S.*?)[ \t]*$/m;
 const FORK_LINE = /^待辦正本：魔改版任務[ \t]*([^\s（(]+)/m;
-function taskIdentity(task, env = process.env) {
+export function taskIdentity(task, env = process.env) {
   let readme;
   try { readme = fs.readFileSync(path.join(task, "README.md"), "utf8"); }
   catch { return task; }
