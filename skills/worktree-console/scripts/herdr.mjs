@@ -35,7 +35,7 @@ function parse(text) {
 // herdr prints `{result}` on success (nothing at all for pane send-text/send-keys) and `{error}` on stderr with exit 1;
 // `raw` keeps stdout as text (pane read).
 export function runHerdr(args, { raw = false } = {}) {
-  const res = spawnSync(herdrBin(), args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const res = spawnSync(herdrBin(), args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10_000 });
   if (res.error) return { ok: false, error: { code: "unreachable", message: res.error.message } };
   if (res.status === 0) {
     if (raw) return { ok: true, text: res.stdout };
@@ -429,14 +429,14 @@ export const herdrTerminals = {
     try {
       snap = herdrSnapshot();
     } catch (error) {
-      return { ok: false, code: error.message };
+      return { ok: false, code: error.message, launchStage: "not-started" };
     }
     const ws = workspace ?? workspaceNamed(snap, repoName(worktreePath));
     const opened = ws
       ? runHerdr(["tab", "create", "--workspace", ws, "--cwd", worktreePath, ...(label ? ["--label", label] : []), "--no-focus"])
       : runHerdr(["workspace", "create", "--cwd", worktreePath, "--label", repoName(worktreePath), "--no-focus"]);
     const pane = opened.ok ? opened.result?.root_pane?.pane_id : null;
-    if (!pane) return { ok: false, code: opened.error?.code ?? "沒有 pane" };
+    if (!pane) return { ok: false, code: opened.error?.code ?? "沒有 pane", launchStage: "unknown" };
     const started = runHerdr(["agent", "start", agentName(pane), "--kind", "claude", "--pane", pane, "--timeout", String(timeoutMs), ...(args.length ? ["--", ...args] : [])]);
     return { ok: true, handle: pane, ready: started.ok, code: started.ok ? null : started.error?.code ?? "unknown" };
   },

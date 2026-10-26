@@ -39,6 +39,14 @@ are English.
 - 動畫共用單一 150ms 時鐘，只更新影格與重繪、不輪詢資料。同時最多首要題、一則新到、事件／已確認 writing 的 handoff 各一處；事件依實體任務、穩定 session／line 身分與時間去重；首次載入不算新到，沒名額停格、不排隊補播。沒有可見動畫或停用專注時取消並歸零。
 - Focus 帶維持 S0 底板與 S1 圓角卡片，問題單列截斷；低高度依序移除佇列、底板 padding、框線。≥80 欄即使佇列隱藏仍保留數字熱鍵；窄版只保留 0／8／9。
 
+## Handoff dispatch guard (fork)
+
+- `hooks/handoff-dispatch.mjs` 是 fork 專用：用 claude-personal 的 `dispatch_runtime.py list --session <id> --json`（結束碼 0 沒有、3 有或不明、其餘與逾時 5 秒、輸出不對都當無法確認）擋下自動交棒（`auto-handoff.mjs` 的 `stop()`、herdr 與 Orca 啟動路徑、關舊分頁前）、`console.mjs handoff`（訪談轉執行）與 watcher 的快取交棒（`keepaliveStep` 的 `blockedOf`）。不複製 PID 判定，只複製通知文字；工具路徑由 `AUTO_HANDOFF_DISPATCH_RUNTIME` ＞ config `dispatchRuntime` ＞ 預設路徑（存在才用）決定，都沒有就整個功能關閉、行為與以前相同（repo 預定開源）。
+- 放行規則只有外派狀態，不可接 `waitForBackground` 的延後次數或任何時限。真正要啟動接手者前先建 `.handoff-<session id>` 旗標目錄再查詢（旗標讓 dispatch.sh 拒絕新外派）；接手者啟動前失敗就移除，啟動後或結果不明保留。
+- 正本任務初次與復原交棒的最後檢查在 `task-source-worker.mjs` 真正關 pane 前，以 `claim.owner.id` 查詢；存活或不明時保存 `dispatchBlocked` 並保留來源與旗標。訪談入口以宿主目前 session 為準，宿主有回報卻與歷史不一致或回報空值即拒絕；宿主本身不回報身分（Orca 的 agent 沒有 sessionId）才改用歷史記錄，歷史也空則拒絕。`create()` 的 `launchStage: "not-started"` 僅用於可證明還未呼叫宿主建立的失敗；既有不明 claim 算可能已啟動，保留旗標並列出確切 `rmdir` 指令供核對後復原。
+- watcher 暫緩交棒保存 session ID；同 session 仍是 watcher prompt 時，完成通知造成的停止時間變更不清除暫緩，外派清空才送一次。真正使用者回覆或確認 session 已更換才清除。
+- 測試：`isolate-env.mjs` 把 `HOME` 指到空目錄，hook 與 console 子程序才找不到真的 claude-personal 預設工具；新測試用 `AUTO_HANDOFF_DISPATCH_RUNTIME` 指向假的 `dispatch_runtime.py`（`.mode` 檔決定回答）與自己的 `TMPDIR`，不碰真的標記目錄。
+
 ## Panel v2 (fork)
 
 - 面板卡片無框與空白分隔，一般有問題兩列、無問題一列；選中 SEL＋self 左緣 `▌` 才展開完整詳情。選取與翻頁不投遞，查看問題與既有操作保持明確按鈕。
@@ -96,3 +104,5 @@ are English.
 
 - herdr 自動／手動交棒沿用舊 transcript 最後一筆本 session 的 `custom-title.customTitle`，缺少時讀舊 tab label，最後用「交棒接手」。尾端 `v<N>` 升一版，無版本加 ` v2`；先移除尾端 `（已交接）`，其餘文字保留。
 - 新 Claude 以 `-n` 命名；接手確認與全部來源／目的端範圍核對通過後，新 tab 用相同名稱、舊 tab 標為 `（已交接）`。舊 tab label 與改名目標由新鮮 snapshot 解析 pane 所屬 tab，不信任 `HERDR_TAB_ID`；每次改名前重新解析，只有沒有其他 pane 的專屬 tab 才改名。無法核實、共用 tab 或命名失敗只記入交棒 event 的 `namingErrors`，照常交棒。Orca 路徑暫維持原行為。
+- 三個選填設定（`hooks/handoff-config.mjs`，上游檔只留呼叫點）：`claudeArgs`／`AUTO_HANDOFF_CLAUDE_ARGS` 加進新 `claude` 的啟動參數；`afterNote` 在說明與附錄寫完後執行並可改接手指令裡的說明路徑，任何失敗退回原路徑且只記 event（`afterNote.outcome`），不擋交棒；`noteInstructions` 接在要求寫說明的那段話後。全不設時 argv、路徑、文字與加入前逐字相同；`skills/handoff/SKILL.md` 有完整說明。測試在 `test/auto-handoff-config.test.mjs`。
+- 選填 `waitForBackground`／`AUTO_HANDOFF_WAIT_FOR_BACKGROUND`（邏輯在 `hooks/handoff-background.mjs`）：只對 context 門檻觸發，本 session 還有背景 Agent／Task／Bash（`run_in_background` 且沒有終態 `<task-notification>`）時延後，連續 `waitForBackgroundMax`（預設 20）次後放行；event 記 `deferred`／`background`／`deferrals`／`backgroundWait`。不設時行為不變。測試在 `test/auto-handoff-background.test.mjs`。

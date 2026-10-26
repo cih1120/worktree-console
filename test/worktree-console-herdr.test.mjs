@@ -324,6 +324,112 @@ test("交棒（define-goal 定稿後）：新分頁、送 /goal、看到 Goal se
   assert.ok(p.state().panes.some((x) => x.pane_id === "w1:p2"), "訪談分頁保留");
 });
 
+// 訪談 → 執行 also stops while the interview session still has dispatches running; a fake dispatch_runtime.py answers by its .mode file.
+function dispatchTool(mode) {
+  const dir = fs.mkdtempSync(path.join(tmp, "dispatch-"));
+  const file = path.join(dir, "dispatch_runtime.py");
+  fs.writeFileSync(file, `import json, sys\nfrom pathlib import Path\nmode = Path(__file__).resolve().with_suffix(".mode").read_text().strip()\nsession = sys.argv[sys.argv.index("--session") + 1]\nif mode == "live":\n    print(json.dumps([{"session_id": session, "pid": 4242, "role": "code", "brief": "/b/brief.md", "started_at": 1760000000, "log": "/l/run.jsonl", "state": "live"}]))\n    sys.exit(3)\nif mode == "exit2":\n    sys.exit(2)\nprint("[]")\n`);
+  const set = (m) => fs.writeFileSync(path.join(dir, "dispatch_runtime.mode"), m);
+  set(mode);
+  return { file, set, tmpdir: path.join(dir, "tmp"), flag: (session) => path.join(dir, "tmp", "claude-dispatch-running", `.handoff-${session}`) };
+}
+
+test("interview_dispatch_blocks_before_create：訪談 session 有外派在跑或無法確認時，不開新分頁、不送 /goal、不關訪談分頁、不留旗標；外派結束後照常交棒並移除旗標", () => {
+  const w = world([{ cwd: wt("proj-201-menu"), status: "done", session: "s" }], { transcripts: { s: { cwd: wt("proj-201-menu"), entries: [user("訪談"), said("定稿完成")] } } });
+  const file = path.join(w.dir, "goal.txt");
+  fs.writeFileSync(file, "/goal 做完 PROJ-201");
+  const tool = dispatchTool("live");
+  const env = { AUTO_HANDOFF_DISPATCH_RUNTIME: tool.file, TMPDIR: tool.tmpdir, SEND_CHECK_MS: "0" };
+  const args = ["handoff", "--path", wt("proj-201-menu"), "--from", "w1:p2", "--file", file];
+  const created = () => w.calls().filter((c) => (c[0] === "tab" || c[0] === "workspace") && c[1] === "create");
+
+  const live = w.run(args, env);
+  assert.equal(live.code, 1, live.out);
+  assert.match(live.out, /\[PROJ-201\] 交接已擋下：本 session 尚有 1 筆外派執行中；未啟動接手 session。\nrole=code \| pid=4242 \| brief=\/b\/brief\.md \| started=\S+ \| log=\/l\/run\.jsonl\n下一步：等待完成通知並收回結果/);
+  assert.deepEqual(created(), []);
+  assert.deepEqual(w.sends(), []);
+  assert.ok(w.state().panes.some((p) => p.pane_id === "w1:p2"), "訪談分頁保留");
+  assert.equal(fs.existsSync(tool.flag("s")), false);
+
+  tool.set("exit2");
+  const unknown = w.run(args, env);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.out, /交接已擋下：無法確認外派是否結束；未啟動接手 session。/);
+  assert.deepEqual(created(), []);
+
+  fs.mkdirSync(tool.flag("s"), { recursive: true });
+  tool.set("none");
+  const flagged = w.run(args, env);
+  assert.equal(flagged.code, 1);
+  assert.match(flagged.out, /交接已開始或結果不明：.*rmdir/);
+  assert.deepEqual(created(), []);
+  fs.rmdirSync(tool.flag("s"));
+
+  const clear = w.run(args, env);
+  assert.equal(clear.code, 0, clear.out);
+  assert.equal(clear.out, "[PROJ-201] 已交棒執行");
+  assert.equal(w.state().panes.some((p) => p.pane_id === "w1:p2"), false, "訪談分頁已關");
+  assert.equal(fs.existsSync(tool.flag("s")), false, "旗標用完即移除");
+});
+
+test("訪談交棒拒絕歷史 A 與宿主 B 不符，不查任何 session 的外派、不建旗標", () => {
+  for (const dispatchSession of ["A", "B"]) {
+    const w = world([{ cwd: wt("proj-201-menu"), status: "done", session: "B" }]);
+    w.run(["board", "--repo", app()]);
+    const recorded = spawnSync(process.execPath, [consoleLog, "session-start"], {
+      input: JSON.stringify({ session_id: "A", transcript_path: "/x/A.jsonl", cwd: wt("proj-201-menu"), source: "startup" }),
+      encoding: "utf8", env: { ...w.base, HERDR_PANE_ID: "w1:p2" },
+    });
+    assert.equal(recorded.status, 0);
+    const file = path.join(w.dir, "goal.txt");
+    fs.writeFileSync(file, "/goal 做完 PROJ-201");
+    const tool = dispatchTool("none");
+    const queried = path.join(w.dir, "queried");
+    fs.writeFileSync(tool.file, `import json, sys\nfrom pathlib import Path\nPath(${JSON.stringify(queried)}).touch()\nsession=sys.argv[sys.argv.index("--session")+1]\nlive=session=="${dispatchSession}"\nprint(json.dumps([{"session_id":session,"state":"live","pid":4242}] if live else []))\nsys.exit(3 if live else 0)\n`);
+    const result = w.run(["handoff", "--path", wt("proj-201-menu"), "--from", "w1:p2", "--file", file],
+      { AUTO_HANDOFF_DISPATCH_RUNTIME: tool.file, TMPDIR: tool.tmpdir });
+    assert.equal(result.code, 1);
+    assert.match(result.out, /宿主與歷史記錄不符/);
+    assert.equal(fs.existsSync(queried), false, "身分不符時不查 A 或 B");
+    assert.equal(fs.existsSync(tool.flag("A")), false);
+    assert.equal(fs.existsSync(tool.flag("B")), false);
+    assert.equal(w.calls().some(c => c[0] === "tab" && c[1] === "create"), false);
+    assert.equal(w.state().panes.some(p => p.pane_id === "w1:p2"), true);
+  }
+});
+
+test("訪談交棒缺少宿主 session 身分時拒絕，不查外派、不建旗標", () => {
+  const w = world([{ cwd: wt("proj-201-menu"), status: "done" }]);
+  const file = path.join(w.dir, "goal.txt");
+  fs.writeFileSync(file, "/goal 做完 PROJ-201");
+  const tool = dispatchTool("none");
+  const queried = path.join(w.dir, "queried");
+  fs.writeFileSync(tool.file, `from pathlib import Path\nPath(${JSON.stringify(queried)}).touch()\nprint("[]")\n`);
+  const result = w.run(["handoff", "--path", wt("proj-201-menu"), "--from", "w1:p2", "--file", file],
+    { AUTO_HANDOFF_DISPATCH_RUNTIME: tool.file, TMPDIR: tool.tmpdir });
+  assert.equal(result.code, 1);
+  assert.match(result.out, /宿主無法確認/);
+  assert.equal(fs.existsSync(queried), false);
+  assert.equal(fs.existsSync(path.join(tool.tmpdir, "claude-dispatch-running")), false);
+  assert.equal(w.calls().some(c => c[0] === "tab" && c[1] === "create"), false);
+  assert.deepEqual(w.sends(), []);
+  assert.equal(w.state().panes.some(p => p.pane_id === "w1:p2"), true);
+});
+
+test("訪談交棒在建立前宿主讀取失敗：移除旗標且明說未啟動", () => {
+  const w = world([{ cwd: wt("proj-201-menu"), status: "done", session: "s" }]);
+  const file = path.join(w.dir, "goal.txt");
+  fs.writeFileSync(file, "/goal 做完 PROJ-201");
+  const tool = dispatchTool("none");
+  const result = w.run(["handoff", "--path", wt("proj-201-menu"), "--from", "w1:p2", "--file", file],
+    { AUTO_HANDOFF_DISPATCH_RUNTIME: tool.file, TMPDIR: tool.tmpdir, FAKE_HERDR_FAIL_SNAPSHOT_FLAG: tool.flag("s") });
+  assert.equal(result.code, 1);
+  assert.match(result.out, /接手者未啟動/);
+  assert.equal(fs.existsSync(tool.flag("s")), false);
+  assert.equal(w.calls().some(c => c[0] === "tab" && c[1] === "create"), false);
+  assert.equal(w.state().panes.some(p => p.pane_id === "w1:p2"), true);
+});
+
 test("open --continue 在沒有分頁的 worktree 開 claude 並帶參數", () => {
   const w = world([]);
   const res = w.run(["open", "--path", wt("proj-205-idle"), "--continue"]);
@@ -620,7 +726,7 @@ function linearEnv(dir, { key = true } = {}) {
   fs.writeFileSync(pbcopy, `#!/bin/sh\ncat > "${dir}/clipboard"\n`);
   fs.chmodSync(security, 0o755);
   fs.chmodSync(pbcopy, 0o755);
-  return { ...clean(), SECURITY_BIN: security, PBCOPY_BIN: pbcopy };
+  return { ...clean(), SECURITY_BIN: security, PATH: `${dir}${path.delimiter}${process.env.PATH}` };
 }
 
 function runLinear(args, env) {
@@ -634,15 +740,30 @@ function runLinear(args, env) {
   });
 }
 
-test("linear.mjs：鑰匙圈沒有 key 時報錯、用 pbcopy 複製設定指令，輸出不含 key", async () => {
+test("linear.mjs：鑰匙圈沒有 key 時印出設定指令、不改剪貼簿，輸出不含 key", async () => {
   const dir = fs.mkdtempSync(path.join(tmp, "lin-"));
   const res = await runLinear(["issue", "PROJ-1"], linearEnv(dir, { key: false }));
   assert.equal(res.code, 1);
   assert.match(res.out, /鑰匙圈裡沒有 Linear API key/);
-  assert.match(res.out, /設定指令已用 pbcopy 複製到剪貼簿/);
-  assert.equal(fs.readFileSync(path.join(dir, "clipboard"), "utf8"), 'security add-generic-password -U -s worktree-console-linear -a "$USER" -w');
+  assert.match(res.out, /請自己在終端機執行下面這行/);
+  assert.equal(fs.existsSync(path.join(dir, "clipboard")), false);
   const json = await runLinear(["todo", "--json"], linearEnv(dir, { key: false }));
   assert.deepEqual(JSON.parse(json.out).error.code, "linear_key_missing");
+});
+
+test("linear.mjs：無效 key 不覆寫原有剪貼簿", async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "lin-"));
+  const env = linearEnv(dir);
+  fs.writeFileSync(path.join(dir, "clipboard"), "使用者原有內容");
+  const server = http.createServer((_req, res) => { res.writeHead(401); res.end("{}"); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  env.LINEAR_API_URL = `http://127.0.0.1:${server.address().port}/graphql`;
+  try {
+    const result = await runLinear(["issue", "PROJ-1"], env);
+    assert.equal(result.code, 1);
+    assert.match(result.out, /請自己在終端機執行下面這行/);
+    assert.equal(fs.readFileSync(path.join(dir, "clipboard"), "utf8"), "使用者原有內容");
+  } finally { server.close(); }
 });
 
 test("linear.mjs：key 只放在 API 請求的標頭，issue 帶母票與子票、todo 只留排進 cycle 的", async () => {
@@ -678,4 +799,31 @@ test("linear.mjs：key 只放在 API 請求的標頭，issue 帶母票與子票�
   } finally {
     server.close();
   }
+});
+
+test("focus 每次只讀一份 snapshot，暖快取減少 git 啟動", (t) => {
+  const w = world([{ cwd: wt("proj-205-idle"), status: "idle", session: "perf" }]);
+  fs.mkdirSync(w.home, { recursive: true });
+  fs.writeFileSync(path.join(w.home, "consoles.json"), '["w1:p1"]');
+  const bin = path.join(w.dir, "bin"); fs.mkdirSync(bin);
+  const log = path.join(w.dir, "spawns");
+  const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  for (const [name, target] of [["git", realGit], ["herdr", fakeHerdr]]) {
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '${name}\\n' >> '${log}'\nexec '${target}' "$@"\n`, { mode: 0o755 });
+  }
+  const env = { PATH: `${bin}:${process.env.PATH}`, HERDR_BIN: "herdr", CLAUDE_CODE_SESSION_ID: "" };
+  const counts = [];
+  for (const label of ["冷", "暖"]) {
+    fs.writeFileSync(log, "");
+    const before = w.calls().filter(a => a[0] === "api" && a[1] === "snapshot").length;
+    const result = w.run(["focus"], env);
+    assert.equal(result.code, 0, result.err);
+    const calls = fs.readFileSync(log, "utf8").trim().split("\n");
+    const count = { git: calls.filter(v => v === "git").length, herdr: calls.filter(v => v === "herdr").length };
+    counts.push({ ...count, snapshots: w.calls().filter(a => a[0] === "api" && a[1] === "snapshot").length - before });
+    t.diagnostic(`${label}快取啟動：${JSON.stringify(counts.at(-1))}`);
+  }
+  assert.equal(counts[0].snapshots, 1);
+  assert.equal(counts[1].snapshots, 1);
+  assert.ok(counts[1].git < counts[0].git);
 });

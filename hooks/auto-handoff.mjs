@@ -10,6 +10,9 @@ import { beginTaskHandoff, recordTaskPane, markTaskHandoffUnknown, inspectTaskHa
 import { readTask } from "../skills/worktree-console/scripts/task-store.mjs";
 import { bindTask, hasOwnEntry, unbindTask } from "../skills/worktree-console/scripts/task-home.mjs";
 import { GLOBAL_CONSOLE_TEXT, boundConsoleText, consoleRoleFor } from "./console-handoff-role.mjs";
+import { describeBackground, waitForBackground } from "./handoff-background.mjs";
+import { dispatchBlock, enterHandoff, flagKeptNotice, flagPath, releaseFlag } from "./handoff-dispatch.mjs";
+import { describeExtras, extraConfig, noteAsk, resolveClaudeArgs, runAfterNote, shellArgs } from "./handoff-config.mjs";
 
 let handoffScope = null;
 const currentScope = () => handoffScope ?? readCommanderScope();
@@ -102,8 +105,10 @@ const eventFile = (id) => scopeStatePath(handoffHome(), path.join("events", `${i
 export function readConfig() {
   const c = readJson(configFile(), {});
   const ratio = Number(c.ratio);
-  return { enabled: c.enabled, ratio: ratio > 0 && ratio < 1 ? ratio : DEFAULT_RATIO };
+  return { enabled: c.enabled, ratio: ratio > 0 && ratio < 1 ? ratio : DEFAULT_RATIO, ...extraConfig(c) };
 }
+
+const successorArgs = (session) => resolveClaudeArgs(readConfig(), process.env, (ignored) => updateEvent(session, { claudeArgsIgnored: ignored }));
 
 export function truthy(v) {
   return !!v && !/^(0|false|no|off)$/i.test(String(v).trim());
@@ -344,6 +349,7 @@ function askReason(p) {
     "6. 使用者的偏好與限制",
     ...(p.question ? ["你最後一則回覆在等使用者回答；hook 會把那則原文附在交棒說明最後，新 session 會先原樣重問，你不用重寫。"] : []),
     ...(p.goal ? ["本 session 有進行中的 /goal，新 session 會收到同一段 /goal；說明裡寫清楚哪些證據已經展示過、哪些還沒。"] : []),
+    ...noteAsk(readConfig().noteInstructions),
   ].join("\n");
 }
 
@@ -351,7 +357,7 @@ function remindReason(p) {
   return `自動交棒：還沒看到交棒說明 ${p.note}。請現在用 Write 寫好（內容要求同上一則），寫完就結束這一輪；再停一次仍沒有檔案，hook 會自己擷取一份並照樣交棒。`;
 }
 
-const CONSOLE_SCRIPT = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), "skills", "worktree-console", "scripts", "console.mjs");
+export const CONSOLE_SCRIPT = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), "skills", "worktree-console", "scripts", "console.mjs");
 
 export function takeoverInstruction({ note, question, goal, role = { kind: "none" }, consoleScript = CONSOLE_SCRIPT, cache = false }) {
   const legacy = role.kind === "legacy" && role.console;
@@ -403,7 +409,7 @@ function orca(args) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const POLL = () => Number(process.env.AUTO_HANDOFF_POLL_MS || 2000);
 
-async function until(check, timeoutMs) {
+export async function until(check, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const hit = check();
@@ -467,10 +473,13 @@ function failer(ctx) {
     if (ctx.preBound && ctx.newHandle) { try { unbindTask({ ...process.env, HERDR_PANE_ID: ctx.newHandle }); } catch {} }
     try { markTaskHandoffUnknown(ctx.taskHandoff); } catch (error) { detail = `${detail ?? ""}；${error.message}`; }
     updateEvent(session, { status: "failed", step, detail });
+    // Before a successor started nothing is in doubt; after that the flag stays so no dispatch starts in a source that may be superseded.
+    if (ctx.flag && !ctx.started) releaseFlag(ctx.flag);
     tellUser(
       [
         `自動交棒失敗：卡在「${step}」${detail ? `（${detail}）` : ""}。舊分頁保留，可以繼續在這裡工作。`,
         `交棒說明：${note}`,
+        ...(ctx.flag && ctx.started ? [flagKeptNotice(ctx.flag)] : []),
         ...(ctx.newHandle ? [`新分頁 ${ctx.newHandle} 已開，不需要就自行關掉。`] : []),
         ...(goal ? [`/goal 原文：/goal ${goal}`] : []),
       ].join("\n"),
@@ -509,12 +518,17 @@ async function orcaHandoff(ctx) {
 
   const term = findTerminal(oldHandle);
   const worktree = term?.worktreePath || cwd;
-  const command = `cd ${shellQuote(cwd)} && claude${mode ? ` --permission-mode ${shellQuote(mode)}` : ""}`;
+  const command = `cd ${shellQuote(cwd)} && claude${shellArgs(successorArgs(session))}${mode ? ` --permission-mode ${shellQuote(mode)}` : ""}`;
   steps.push("開新分頁");
   if (!allowed()) return;
+  ctx.started = true;
   const created = orca(["terminal", "create", "--worktree", `path:${worktree}`, "--command", command]);
   const newTerm = created.ok ? created.result.terminal : null;
-  if (!newTerm?.handle) return fail("開新分頁", created.error?.code);
+  if (!newTerm?.handle) {
+    // An answer that names an error means no tab was made; an unreachable Orca may still have made one.
+    if (created.error?.code && created.error.code !== "unreachable") ctx.started = false;
+    return fail("開新分頁", created.error?.code);
+  }
   ctx.newHandle = newTerm.handle;
   const listed = newTerm.paneKey || newTerm.leafId ? newTerm : findTerminal(newTerm.handle) ?? {};
   const newPane = newTerm.paneKey ?? (listed.tabId && listed.leafId ? `${listed.tabId}:${listed.leafId}` : null);
@@ -548,8 +562,11 @@ async function orcaHandoff(ctx) {
   }
 
   if (!allowed()) return;
+  const late = dispatchBlock(session);
+  if (late) return fail("關舊分頁前確認外派", late);
   if (role.console) swapConsole(oldHandle, newTerm.handle);
   updateEvent(session, { status: "done" });
+  if (ctx.flag) releaseFlag(ctx.flag);
   const closer = spawn(orcaBin(), ["terminal", "close", "--terminal", oldHandle, "--tab", "--json"], { detached: true, stdio: "ignore" });
   closer.unref();
 }
@@ -558,7 +575,7 @@ function herdrBin() {
   return process.env.HERDR_BIN || "herdr";
 }
 
-function herdr(args, { raw = false } = {}) {
+export function herdr(args, { raw = false } = {}) {
   const res = spawnSync(herdrBin(), args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (res.error) return { ok: false, error: { code: "unreachable", message: res.error.message } };
   const parse = (t) => {
@@ -581,7 +598,7 @@ function projectsDir() {
 }
 
 // The new pane's conversation, through the session id herdr reports for it.
-function paneTranscript(pane) {
+export function paneTranscript(pane) {
   const got = herdr(["agent", "get", pane]);
   const id = got.ok && got.result?.agent?.agent_session?.kind === "id" ? got.result.agent.agent_session.value : null;
   if (!id) return { status: got.ok ? got.result?.agent?.agent_status : null, entries: [] };
@@ -595,7 +612,7 @@ function paneTranscript(pane) {
   return { status: got.result.agent.agent_status, entries: entries.filter((e) => !e.isSidechain && (e.type === "user" || e.type === "assistant")) };
 }
 
-const received = (entries, instruction) => entries.some((e) => e.type === "user" && !e.isMeta && textOf(e.message?.content).trim() === instruction.trim());
+export const received = (entries, instruction) => entries.some((e) => e.type === "user" && !e.isMeta && textOf(e.message?.content).trim() === instruction.trim());
 
 function herdrScreen(pane) {
   const res = herdr(["pane", "read", pane, "--source", "visible"], { raw: true });
@@ -620,7 +637,7 @@ function renameHandoffTab(ctx, pane, name, step) {
 }
 
 // Bound commander successors must not inherit the machine's global model or effort.
-const COMMANDER_SUCCESSOR_ARGS = ["--model", "opus[1m]", "--effort", "high"];
+export const COMMANDER_SUCCESSOR_ARGS = ["--model", "opus[1m]", "--effort", "high"];
 
 // herdr's version of the same steps: a tab in this workspace, claude started in it, prompts through `agent prompt`.
 async function herdrHandoff(ctx) {
@@ -660,11 +677,13 @@ async function herdrHandoff(ctx) {
       && (!goal || taskHandoff.claim.hostIds.goalHash === handoffPayloadHash(goal) && GOAL_SET.test(herdrScreen(observed.pane)))) {
       ctx.newHandle = observed.pane;
       ctx.newSessionId = observed.successor.id;
+      ctx.started = true;
       return finish(observed.pane);
     }
     markTaskHandoffUnknown(taskHandoff);
     updateEvent(session, { status: "unknown", claimId: taskHandoff.claim.id, newHandle: observed?.pane, inspected: snapshot.ok });
-    return tellUser("交棒結果未確認；請核對原交棒請求，未另開分頁。");
+    ctx.started = true;
+    return tellUser(`交棒結果未確認；請核對原交棒請求，未另開分頁。${ctx.flag ? `\n${flagKeptNotice(ctx.flag)}` : ""}`);
   }
   const tab = herdr(["tab", "create", ...(ws ? ["--workspace", ws] : []), "--cwd", cwd, ...(taskHandoff ? ["--label", taskHandoff.claim.hostIds.launchLabel] : []), "--no-focus"]);
   const pane = tab.ok ? tab.result?.root_pane?.pane_id : null;
@@ -684,7 +703,8 @@ async function herdrHandoff(ctx) {
 
   const name = `h-${pane.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`.slice(0, 32);
   if (!allowed(true)) return;
-  const ready = herdr(["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", String(Number(process.env.AUTO_HANDOFF_READY_MS || 60000)), "--", "-n", newName, ...(role.kind === "bound" ? COMMANDER_SUCCESSOR_ARGS : []), ...(mode ? ["--permission-mode", mode] : [])]);
+  ctx.started = true;
+  const ready = herdr(["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", String(Number(process.env.AUTO_HANDOFF_READY_MS || 60000)), "--", ...successorArgs(session), "-n", newName, ...(role.kind === "bound" ? COMMANDER_SUCCESSOR_ARGS : []), ...(mode ? ["--permission-mode", mode] : [])]);
   if (!ready.ok) return fail("等新分頁就緒", ready.error?.code ?? "not-ready");
 
   if (!allowed(true)) return;
@@ -734,17 +754,36 @@ async function herdrHandoff(ctx) {
       eventFile: eventFile(session),
       close() {
         if (!allowed()) throw new Error("舊 pane 範圍未確認");
+        const late = dispatchBlock(session);
+        if (late) throw new Error(late);
         const closer = spawn(herdrBin(), ["pane", "close", oldHandle], { detached: true, stdio: "ignore" });
         closer.unref();
       },
     });
     for (const notice of protection.notices ?? []) notifications.push(`工作 ${notice.runId}｜${notice.status === "interrupted" ? "執行中斷" : "執行狀態未確認"}\n下一步：${notice.nextAction}`);
     updateEvent(session, { status: "done", ...(taskHandoff ? { claimId: taskHandoff.claim.id, oldPaneKept: protection.keepPane, keepReason: protection.reason, retainedRuns: protection.retained } : {}) });
+    if (ctx.flag && !protection.dispatchBlocked) releaseFlag(ctx.flag);
+    else if (protection.dispatchBlocked) notifications.push(flagKeptNotice(ctx.flag ?? flagPath(session)));
     if (protection.keepPane) notifications.push(`交棒完成；${protection.reason}，保留舊分頁。`);
     notifications.push(...(protection.notificationErrors ?? []));
     if (notifications.length) tellUser(notifications.join("\n"));
   } catch (error) { return fail("保護原工作", [error.message, ...notifications].join("\n")); }
   }
+}
+
+// True while this session has live or unknown dispatches: the notice is printed and the caller ends the Stop without claiming,
+// consuming a trigger or starting anything. Automatic triggers repeat the same notice only once; a manual or cache one always speaks.
+// Only the dispatches decide: the waitForBackground deferral count never releases this.
+function holdForDispatch(session, st, quiet) {
+  const notice = dispatchBlock(session);
+  if (!notice) return false;
+  if (quiet && st.dispatchNotice === notice) return true;
+  tellUser(notice);
+  if (quiet) {
+    st.dispatchNotice = notice;
+    writeJson(stateFile(session), st);
+  }
+  return true;
 }
 
 async function stop(input) {
@@ -776,6 +815,9 @@ async function stop(input) {
       if (optedOut() || cfg.enabled !== true || !m || throwaway(input.cwd)) return;
       if (m.used < cfg.ratio * m.window) return;
     }
+    if (holdForDispatch(session, st, !manual && !cache)) return;
+    delete st.dispatchNotice;
+    if (!manual && !cache && waitForBackground(cfg, input.transcript_path, st, () => writeJson(stateFile(session), st), (patch) => updateEvent(session, patch))) return;
     const last = input.last_assistant_message ?? lastAssistantText(entries);
     st.pending = {
       since: Date.now(),
@@ -809,6 +851,7 @@ async function stop(input) {
   }
 
   const p = st.pending;
+  if (holdForDispatch(session, st, !p.manual && !p.cache)) return;
   const note = notePath(session);
   const written = fs.existsSync(note) && fs.statSync(note).mtimeMs >= p.since - 1000;
   if (!written) {
@@ -828,11 +871,19 @@ async function stop(input) {
   if (!fs.readFileSync(note, "utf8").includes(APPENDIX)) {
     fs.appendFileSync(note, appendix({ reason, cwd: input.cwd, question: p.question, goal: p.goal }));
   }
+  const handoffNote = await runAfterNote(readConfig().afterNote, { note, session, cwd: input.cwd, task: currentScope().task ?? "" }, (afterNote) => updateEvent(session, { afterNote }));
+  const term = terminalOf();
+  const oldHandle = term?.handle;
+  // The last chance to refuse: flag first so no dispatch can register, then the query. A resumed close starts no successor.
+  let flag = null;
+  if (oldHandle && !resumeProtection) {
+    const entered = enterHandoff(session);
+    if (!entered.ok) return tellUser(entered.notice);
+    flag = entered.flag;
+  }
   st.done = true;
   writeJson(stateFile(session), st);
 
-  const term = terminalOf();
-  const oldHandle = term?.handle;
   if (!oldHandle) {
     return tellUser(
       [
@@ -850,11 +901,12 @@ async function stop(input) {
     oldHandle,
     cwd: input.cwd,
     mode: input.permission_mode,
-    note,
+    note: handoffNote,
     goal: p.goal,
     question: p.question,
     role: roleOf(term, session),
     cache: !!p.cache,
+    flag,
   });
 }
 
@@ -917,6 +969,8 @@ function configure(command, value) {
   if (command !== "status") writeJson(configFile(), c);
   const cfg = readConfig();
   console.log(`auto-handoff：${cfg.enabled === true ? "開啟" : cfg.enabled === false ? "關閉" : "未設定"}，門檻 ${Math.round(cfg.ratio * 100)}%（設定檔 ${configFile()}）`);
+  const extras = [describeExtras(cfg), describeBackground(cfg)].filter(Boolean).join("\n");
+  if (extras) console.log(extras);
 }
 
 const [command, value] = process.argv.slice(2);
