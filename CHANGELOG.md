@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.2
 
 - `linear.mjs` 新增 `state <票號> <狀態名>` 與 `estimate <票號> <數字>`，直接用鑰匙圈的 API key 改票的狀態與估點（不經 MCP；留言與開票仍須使用者）。
 
