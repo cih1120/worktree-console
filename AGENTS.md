@@ -64,6 +64,14 @@ are English.
 - 無任務時顯示沿用上游，但已被任務認領的 sessions 禁止操作。登記目錄本身讀不到時 `reason` 非空：看板只顯示原因、不列全機 sessions。單一壞檔逐筆處理：只有 `{task, at}` 的舊格式登記仍認領該任務 receipts、不認領 pane；能指出所屬任務的壞登記／壞 receipt 讓該任務的操作暫停（自己 pane 除外），指不出任務的壞登記讓未認領 sessions 的操作暫停；看板照常顯示並以 `notice` 一行說明。receipt 值 `-` 代表空欄位；`HERDR_SESSION` 未設定時以空字串比對。mutation 被拒回傳 `{ok:false, reason}`。每次送文字、按鍵、建立／關閉 pane、封存、移除 worktree 前，用 `checkMutation()` 重讀來源與 session 身分；不可用先前清單當授權。
 - watcher 以 task path（未綁任務為 `global`）持有鎖；takeover 只動同範圍且程序身分吻合的鎖。任務的 keepalive 與 handoff sessions／notes／events 放在各 home 的 `scopes/<scopeName(key)>/`；global 使用原路徑。快取交棒只接受同範圍 `handing` 紀錄授權的確切 session；Stop hook 仍重查來源、新 pane 與 ownership。保留上游時序、門檻與訊息。
 
+## Ask panel (fork)
+
+- `hooks/ask-panel.mjs` 讓總指揮問 Hannah 的題自己進任務「待回答」：設定 `${AUTO_HANDOFF_HOME}/config.json` 的 `askPanel.enabled`（`enable|disable|status`，預設關）；只在 herdr pane、`consoleRoleFor` 為 bound 時動作，正本是綁定資料夾或其 README 指向的狀態資料夾（`taskIdentity`），須有 `questions`。寫入一律經 `console.mjs task question ask|answer --dir`；任何失敗放行。
+- 選單（PreToolUse／PostToolUse matcher `AskUserQuestion`）：id `auq-<tool_use_id>-<i>`；題目＝header＋最後一句裁 28 格、全文進 `--source`；選項去尾端 ` (Recommended)`／（建議）／（推薦）裁 24 格，帶標記者為 `--recommend`。已有同題 open（正規化相等、全文包含 ≥6 字的既有題目、既有題目包含 ≥6 字的短題目，或既有來源含全文）不重登，post 改答那一題；沒登記過就補登記成已答。答案取 `tool_response.answers[題目全文]`，label 去建議標記，多選以「、」串起，自由文字照存。選單取消（沒有答案）時題目留在待回答，沒有撤回指令。
+- UserPromptSubmit：有 open 題就列最多 5 題與確切的 `question answer` 指令；「（中控台」或 `<` 開頭的自動訊息不提醒。
+- Stop：`stop_hook_active`、本回合已開選單或跑過 `question ask`、或每個問句都與某題 open 題目互相包含（≥6 字，前幾輪已登記後重提）時放行；有一句是新題就擋。偵測只看最後 3 段（純選項段不算數），先剝連結、URL、inline code；以 ?／？ 結尾的句子或「請你選／決定」才算，排除「要繼續嗎」（先於「請你選／決定」判斷）、未對 Hannah 的等待句、下一句「因為…」自答、註明面板上已有的段落。真實紀錄（2026-10-26 兩任總指揮 42 回合）命中 11 次、白擋 1 次；只看最後一段會漏掉問題後面接建議段的真問題。
+- 測試在 `test/ask-panel.test.mjs`（假 registry、consoles.json 與 fork 任務，不碰真的 herdr）。
+
 ## Commander actions (fork)
 
 - `commander-actions.mjs` 只接受已綁定任務、registry 指向自己 pane 且 session 身分吻合的 console；worker 與未綁定 console 不顯示按鈕，指令以繁體中文拒絕。
@@ -102,6 +110,7 @@ are English.
 
 ## Auto-handoff (fork)
 
+- 任務交棒先以 `beginSourceHandoff` 判來源角色：工作線回條或該線交棒鏈 → `worker:<線名>`，綁定本任務 → `commander`，都不是就拒絕；委任範圍只授權操作、不代表總指揮。規則在 `skills/worktree-console/references/task-state-format.md` 的 M2 段，測試在 `test/handoff-claim-role.test.mjs`。
 - herdr 自動／手動交棒沿用舊 transcript 最後一筆本 session 的 `custom-title.customTitle`，缺少時讀舊 tab label，最後用「交棒接手」。尾端 `v<N>` 升一版，無版本加 ` v2`；先移除尾端 `（已交接）`，其餘文字保留。
 - 新 Claude 以 `-n` 命名；接手確認與全部來源／目的端範圍核對通過後，新 tab 用相同名稱、舊 tab 標為 `（已交接）`。舊 tab label 與改名目標由新鮮 snapshot 解析 pane 所屬 tab，不信任 `HERDR_TAB_ID`；每次改名前重新解析，只有沒有其他 pane 的專屬 tab 才改名。無法核實、共用 tab 或命名失敗只記入交棒 event 的 `namingErrors`，照常交棒。Orca 路徑暫維持原行為。
 - 三個選填設定（`hooks/handoff-config.mjs`，上游檔只留呼叫點）：`claudeArgs`／`AUTO_HANDOFF_CLAUDE_ARGS` 加進新 `claude` 的啟動參數；`afterNote` 在說明與附錄寫完後執行並可改接手指令裡的說明路徑，任何失敗退回原路徑且只記 event（`afterNote.outcome`），不擋交棒；`noteInstructions` 接在要求寫說明的那段話後。全不設時 argv、路徑、文字與加入前逐字相同；`skills/handoff/SKILL.md` 有完整說明。測試在 `test/auto-handoff-config.test.mjs`。
