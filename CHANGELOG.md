@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - 自動交棒的手動觸發只認本 plugin 的 `worktree-console:handoff` skill；使用者自訂的 `handoff` 或其他 plugin 的 `*:handoff` 不再被當成交棒要求（總指揮載入它開 worker 時不會誤交棒自己）；輸入指令也一樣，只有 `/worktree-console:handoff` 算，單打 `/handoff`（個人 skill 的只寫文件）不再觸發交棒。
 
