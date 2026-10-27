@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
+- 任務交棒先判來源角色：工作線的 worker 依自己線的回條與交棒鏈交棒，不再被總指揮未確認的 claim 擋下，接手者也不會被綁任務或帶總指揮參數；總指揮角色要求本 pane、session、herdr 範圍與任務的精確登記。總指揮自己的交棒被未決 claim 擋住時，訊息會列出 claim ID、第幾代、原 session、來源與目的 pane 及下一步。
 - 中控台問的題自動進面板「待回答」（預設關，`node hooks/ask-panel.mjs enable` 開啟；只對已登記且綁任務的中控台）：AskUserQuestion 選單每題自動登記（題目取標題＋最後一句裁到 28 格，全文放來源；建議選項去掉 (Recommended) 當建議），選完自動記成已答，已手動登記的同題不重複；每則訊息附上目前未答題與 `question answer` 指令；回覆結尾在聊天裡發問卻沒登記時，Stop 擋一次請中控台白話登記（不算連結裡的 `?`、「要繼續嗎？」、等待句與已註明面板上有的題）。
 - 魔改版外觀：標頭的 repo 徽章文字改用各配色的文字色（Light 用亮底色），Light 不再字色與底色相同而看不見；面板底部「d 密集 · l 圖例 · v 操作」改用配色的灰色，隨 theme 換色。
 - 自動交棒新增選填設定 `effortFromNote`（或環境變數 `AUTO_HANDOFF_EFFORT_FROM_NOTE`）：接手的新 session 依交棒說明裡的 `Effort:` 行決定 effort，沒寫時用設定的預設值；綁定任務的總指揮仍固定用 high。不設定時行為不變。
