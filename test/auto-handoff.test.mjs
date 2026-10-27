@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CACHE_HANDOFF_TEXT, KEEPALIVE_REPLY, KEEPALIVE_TEXT, TAKEOVER_HEAD, cacheTrigger, takeoverInstruction } from "../hooks/auto-handoff.mjs";
+import { CACHE_HANDOFF_TEXT, KEEPALIVE_REPLY, KEEPALIVE_TEXT, TAKEOVER_HEAD, cacheTrigger, manualTrigger, takeoverInstruction } from "../hooks/auto-handoff.mjs";
 import { consoleRoleFor } from "../hooks/console-handoff-role.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -191,7 +191,16 @@ test("手動觸發：輸入 /worktree-console:handoff 時用量沒過門檻、�
   assert.ok(await closed(s));
   assert.equal(s.run("stop").out, "", "交棒後同一次指令不再觸發");
   const again = scenario([user("<command-name>/handoff</command-name>"), reply(HAIKU, 5_000)], { orca: false });
-  assert.equal(again.run("stop").json.decision, "block", "/handoff 簡寫也算");
+  assert.equal(again.run("stop").out, "", "單打 /handoff 是個人 skill 的只寫文件，不算交棒");
+});
+
+test("手動觸發：只有本 plugin 的 handoff skill 算，自訂的 handoff 與其他 plugin 的不算", () => {
+  const load = (skill) => [{ type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Skill", input: { skill } }] } }];
+  assert.equal(manualTrigger(load("worktree-console:handoff")), "a1");
+  assert.equal(manualTrigger(load("handoff")), null);
+  assert.equal(manualTrigger([user("<command-name>/handoff</command-name>")]), null);
+  assert.equal(manualTrigger([user("<command-name>/worktree-console:handoff</command-name>")]) !== null, true);
+  assert.equal(manualTrigger(load("other:handoff")), null);
 });
 
 test("保底產檔：擋下要求寫說明後連續 2 次停下仍沒有交棒檔，hook 自己產一份並照樣交棒", async () => {
