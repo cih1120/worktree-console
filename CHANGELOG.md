@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 自動交棒的手動觸發只認本 plugin 的 `worktree-console:handoff` skill；使用者自訂的 `handoff` 或其他 plugin 的 `*:handoff` 不再被當成交棒要求（總指揮載入它開 worker 時不會誤交棒自己）；輸入指令也一樣，只有 `/worktree-console:handoff` 算，單打 `/handoff`（個人 skill 的只寫文件）不再觸發交棒。
+
 ## 1.3.0
 
 - 任務交棒先判來源角色：工作線的 worker 依自己線的回條與交棒鏈交棒，不再被總指揮未確認的 claim 擋下，接手者也不會被綁任務或帶總指揮參數；總指揮角色要求本 pane、session、herdr 範圍與任務的精確登記。總指揮自己的交棒被未決 claim 擋住時，訊息會列出 claim ID、第幾代、原 session、來源與目的 pane 及下一步。
