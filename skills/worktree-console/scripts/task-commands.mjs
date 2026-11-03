@@ -3,14 +3,14 @@ import { randomUUID, createHash } from "node:crypto";
 import { coreTaskMain } from "./task-core-cli.mjs";
 import { DIGEST_COMMANDS } from "./task-digest.mjs";
 import { atomicWrite, writeIfChanged, taskPath, commitTask, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
-import { evaluateCompletion, propagateCompletion, currentReport } from "./task-completion.mjs";
+import { evaluateCompletion, propagateCompletion, currentReport, settleReports, superseded } from "./task-completion.mjs";
 import { generateTaskViews } from "./task-generated.mjs";
-import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff } from "./task-claims.mjs";
+import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff, reconcileClaim } from "./task-claims.mjs";
 import { activeRun, launchTaskRun, RUN_START_NEXT } from "./task-runs.mjs";
 import { taskRunHost } from "./task-run-host.mjs";
 import { applyTaskOperation, checkSubmissionEvidence } from "./task-core-commands.mjs";
 import { validateTaskState } from "./task-schema.mjs";
-import { FORK_FLAG_OPTIONS, FORK_COMMANDS, forkOperation, bindItemLine, forkFlagEnvelope, recordedAt } from "./task-fork-commands.mjs";
+import { FORK_FLAG_OPTIONS, FORK_COMMANDS, forkOperation, bindItemLine, forkFlagEnvelope, recordedAt, checkOutcome, reviewerRole, reviewOf, checkDuplicateTitle } from "./task-fork-commands.mjs";
 
 const text = (value, name) => {
   if (typeof value !== "string" || !value.trim()) fail("INVALID_COMMAND", `${name} 必須是非空字串`);
@@ -49,7 +49,7 @@ function durableResult(root, run) {
     || result.requestHash !== requestHash("run submit", result.submission)) fail("INVALID_RESULT", "durable 結果的來源或指令身分不符");
   return result;
 }
-function typedOperation(root, state, command, data, now, actor, fault, submission) {
+function typedOperation(root, state, command, data, now, actor, fault, submission, recovering = false) {
   switch (command) {
     case "question answer": {
       keys(data, ["id", "answer", "operations"]);
@@ -70,12 +70,22 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
       keys(decision, ["id", "text", "sourceRef", "supersedes", "affectedItemIds"]);
       return add(state, "decisions", { ...decision, id: data.id ?? randomUUID(), decidedAt: recordedAt(at, now), supersedes: data.supersedes ?? [], affectedItemIds: data.affectedItemIds ?? [] });
     }
+    case "item add": {
+      const { allowDuplicate, ...row } = data ?? {};
+      if (allowDuplicate !== undefined && typeof allowDuplicate !== "boolean") fail("INVALID_COMMAND", "allowDuplicate 必須是布林值");
+      if (!allowDuplicate) checkDuplicateTitle(state, row);
+      return applyTaskOperation(root, state, command, row, now);
+    }
     case "run start": {
-      keys(data, ["id", "itemId", "executor", "mode", "owner", "hostIds", "launch", "label", "next"]);
-      const item = find(state, "items", data.itemId);
+      keys(data, ["id", "itemId", "newItem", "executor", "mode", "owner", "hostIds", "launch", "label", "next"]);
+      if (data.newItem !== undefined && data.itemId !== undefined) fail("INVALID_COMMAND", "newItem 與 itemId 不可同時使用");
+      // Adding the leaf here keeps add and start one transaction: a refused start leaves no item behind.
+      const newItemId = data.newItem === undefined ? undefined : typedOperation(root, state, "item add", data.newItem, now, actor, fault).id;
+      const item = find(state, "items", newItemId ?? data.itemId);
       if (item.kind !== "leaf" || ["done", "cancelled", "review"].includes(item.status)) fail("RUN_STATE", "只有未完成小項可啟動 run");
       if (state.runs.some((run) => run.itemId === item.id && run.attemptId === item.attemptId && activeRun(run))) fail("RUN_ACTIVE", "目前 attempt 已有未收回 run");
-      const { next: startNext, ...runData } = data;
+      const { next: startNext, newItem, ...runData } = data;
+      if (newItemId) runData.itemId = newItemId;
       const run = { ...runData, previousStatus: item.status, previousNextAction: item.nextAction, owner: data.owner ?? actor, hostIds: data.hostIds ?? (process.env.HERDR_ENV === "1" ? { pane: process.env.HERDR_PANE_ID, session: actor.id, socket: process.env.HERDR_SOCKET_PATH, scope: process.env.HERDR_SESSION ?? "" } : {}), id: data.id ?? randomUUID(), attemptId: item.attemptId, specRevision: item.specRevision, startedAt: now, endedAt: null, resultRef: null, status: "running" };
       if (run.launch) {
         keys(run.launch, ["argv", "cwd", "report"]);
@@ -84,6 +94,7 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
         if (item.completionPolicy.some((criterion) => criterion.verifier !== "sha256") && !run.launch.report.review) fail("REVIEW_REQUIRED", "runner 交付須指定驗收者與下一步");
         run.launchLabel = `r-${createHash("sha256").update(JSON.stringify([state.taskId, run.id])).digest("hex").slice(0, 10)}`;
         run.hostIds.ownerPane = run.hostIds.pane;
+        if (run.launch.report.review !== undefined) run.launch = { ...run.launch, report: { ...run.launch.report, review: reviewOf(run.launch.report.review) } };
       }
       checkQueueOwner(state, run.owner);
       add(state, "runs", run);
@@ -91,28 +102,60 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
       delete item.selfStarted;
       checked(state, validateTaskState);
       atomicWrite(taskPath(root, `runs/${run.id}/request.json`, true), JSON.stringify(run, null, 2) + "\n", fault);
-      return { id: run.id, attemptId: run.attemptId, specRevision: run.specRevision };
+      return { id: run.id, attemptId: run.attemptId, specRevision: run.specRevision, ...(newItemId ? { itemId: newItemId } : {}) };
     }
     case "run submit": {
-      keys(data, ["id", "reportId", "outcome", "evidence", "review"]);
+      keys(data, ["id", "reportId", "outcome", "summary", "evidence", "review"]);
       const run = find(state, "runs", data.id);
       if (!activeRun(run)) fail("RUN_FINISHED", "run 已提交結果");
       if (!sameIdentity(run.executor, actor)) fail("EXECUTOR_MISMATCH", "只有原 run 執行者可提交結果");
       const item = find(state, "items", run.itemId);
       const durable = durableResult(root, run);
+      // A result written before outcome and reviewer were narrowed is still collected as written.
+      const legacy = recovering || !!durable;
+      const outcome = legacy && data.outcome === "failure" ? "failed" : data.outcome;
+      checkOutcome(outcome);
+      const review = legacy && !reviewerRole(data.review?.reviewer) ? data.review : reviewOf(data.review);
       if (durable && (durable.submission.commandId !== submission.commandId || durable.requestHash !== requestHash(command, submission))) fail("DURABLE_RESULT_PENDING", "此 run 已有待補收結果，請先 read，不可另交第二份");
       const submittedAt = durable?.submittedAt ?? now;
       if (!durable) checkSubmissionEvidence(root, data.evidence);
-      const report = { id: data.reportId ?? durable?.report.id ?? randomUUID(), itemId: item.id, runId: run.id, attemptId: run.attemptId, specRevision: run.specRevision, outcome: data.outcome, evidence: data.evidence, ack: false, acceptance: { status: "pending" }, history: !currentReport(item, run) };
+      const report = { id: data.reportId ?? durable?.report.id ?? randomUUID(), itemId: item.id, runId: run.id, attemptId: run.attemptId, specRevision: run.specRevision, outcome, ...(data.summary !== undefined ? { summary: data.summary } : {}), evidence: data.evidence, ack: false, acceptance: { status: "pending" }, history: !currentReport(item, run) };
       add(state, "reports", report);
       run.endedAt = submittedAt; run.status = "completed";
       delete run.nextAction;
       delete run.pendingNotice;
       run.resultRef = `runs/${run.id}/result.json`;
-      evaluateCompletion(root, item, report, submittedAt, data.review);
+      evaluateCompletion(root, item, report, submittedAt, review);
       checked(state, validateTaskState);
       if (!durable) atomicWrite(taskPath(root, run.resultRef, true), JSON.stringify({ run, report, submittedAt, submission, requestHash: requestHash(command, submission) }, null, 2) + "\n", fault);
       return { id: report.id, history: report.history, status: item.status };
+    }
+    case "report submit": {
+      const { summary, ...core } = data;
+      checkOutcome(core.outcome);
+      if (core.review !== undefined) core.review = reviewOf(core.review);
+      const result = applyTaskOperation(root, state, command, core, now);
+      if (summary !== undefined) state.reports.find((report) => report.id === result.id).summary = summary;
+      return result;
+    }
+    case "claim reconcile": return reconcileClaim(state, data, now, actor);
+    case "report accept":
+    case "report reject": {
+      const report = find(state, "reports", data?.id);
+      const review = state.items.find((item) => item.id === report.itemId)?.review;
+      if (reviewerRole(review?.reviewer)) review.reviewer = reviewerRole(review.reviewer);
+      const result = applyTaskOperation(root, state, command, { ...data, by: reviewerRole(data.by) ?? data.by }, now);
+      report.ack = true;
+      return result;
+    }
+    case "report ack": {
+      if (data?.settled === undefined) return applyTaskOperation(root, state, command, data, now);
+      keys(data, ["settled"]);
+      if (data.settled !== true) fail("INVALID_COMMAND", "settled 必須是 true");
+      const acked = state.reports.filter((report) => !report.ack && (report.history || superseded(state, report) || report.acceptance?.status !== "pending"
+        || !currentReport(find(state, "items", report.itemId), report)));
+      for (const report of acked) report.ack = true;
+      return { acked: acked.map((report) => report.id) };
     }
     default:
       if (FORK_COMMANDS.includes(command)) return forkOperation(root, state, command, data, now);
@@ -135,8 +178,9 @@ function transaction(root, command, envelope, options) {
   };
   return { ...envelope, command, validate: validateTaskState, requestHash: requestHash(command, envelope), fault: options.fault, generate, apply(state, now) {
     if (command !== "run submit") checkQueueOwner(state, envelope.actor);
-    const result = typedOperation(root, state, command, envelope.data, now, envelope.actor, options.fault, envelope);
+    const result = typedOperation(root, state, command, envelope.data, now, envelope.actor, options.fault, envelope, options.recovering);
     propagateCompletion(state);
+    settleReports(state);
     return result;
   } };
 }
@@ -157,7 +201,7 @@ export function executeTaskCommand(root, command, envelope = {}, options = {}) {
         }
         if (!submission) continue;
         const current = readTask(root, validateTaskState);
-        commit(transaction(root, "run submit", { ...submission, expectedRevision: current.revision }, options));
+        commit(transaction(root, "run submit", { ...submission, expectedRevision: current.revision }, { ...options, recovering: true }));
       } catch (error) { collectionErrors.push(`run ${run.id}：${error.message}`); }
     }
     const state = readTask(root, validateTaskState);

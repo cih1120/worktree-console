@@ -2,11 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { writeIfChanged, taskPath } from "./task-store.mjs";
 import { computeProgress } from "./task-core-schema.mjs";
-import { currentReport, isRemoteEvidence } from "./task-completion.mjs";
+import { currentReport, isRemoteEvidence, superseded } from "./task-completion.mjs";
 
-const historical = (state, report) => !!report.history || !state.items.some((item) => item.id === report.itemId && currentReport(item, report));
+// A fork state (it has runs) treats superseded reports as history and stars only pending ones; a reduced state keeps the core rule.
+const fork = (state) => Array.isArray(state.runs);
+const historical = (state, report) => !!report.history || (fork(state) && superseded(state, report)) || !state.items.some((item) => item.id === report.itemId && currentReport(item, report));
 // Explicit acceptance also acknowledges the report; ★ follows ack, and history never claims the current ★.
-const unread = (state, report) => !report.ack && !historical(state, report);
+const unread = (state, report) => !report.ack && (!fork(state) || report.acceptance?.status === "pending") && !historical(state, report);
 
 export function taskTree(state) {
   const row = (item) => ({ ...item, star: state.reports.some((report) => report.itemId === item.id && unread(state, report)), progress: item.kind === "group" ? computeProgress(state, item.id) : null, children: state.items.filter((child) => child.parentId === item.id).sort((a, b) => a.order - b.order).map(row) });
@@ -31,7 +33,7 @@ export function renderTaskGraph(state, { timeline = true, graph = true, glyphs =
     item.children.forEach((child, index) => row(child, graph ? (index === item.children.length - 1 ? "╰─ " : "├─ ") : "  "));
   }
   view.tree.forEach((item) => row(item, ""));
-  if (!view.tree.length) lines.push("尚無待辦：console.mjs task item add --title <名稱> --criterion <完成條件>");
+  if (!view.tree.length) lines.push("尚無待辦：console.mjs task item add --title <名稱> --criterion <完成條件> --next <下一步>");
   if (timeline) { lines.push("", "時間線（已提交事件）"); for (const event of view.timeline) lines.push(`${event.occurredAt} r${event.revision} ${event.command ?? "更新"}${event.result?.id ? `（${event.result.id}）` : ""}`); }
   return lines.join("\n");
 }

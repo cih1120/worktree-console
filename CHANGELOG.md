@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- 任務 CLI：`run submit` 的 `--outcome` 只收 `success|partial|failed`，觀察改寫進 `--summary`；葉子項目必須帶 `--next`；同名的未完成項目拒絕重建；`run start --new-item`。
+- 驗收雜訊：拒絕也能 ack、`report ack --settled`、reviewer 角色；只計目前的 pending。
+- `task claim reconcile`：`--confirm` 以接手者 transcript 為證，`--void` 須指名授權；void 為終態，被取代的 session 不再計入。
+
 ## 1.3.2
 
 - `linear.mjs` 新增 `state <票號> <狀態名>` 與 `estimate <票號> <數字>`，直接用鑰匙圈的 API key 改票的狀態與估點（不經 MCP；留言與開票仍須使用者）。
