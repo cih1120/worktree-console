@@ -16,7 +16,7 @@ Fork 專用 `task-upgrade [--dir <資料夾>] [--check]`：一次交易把 reduc
 Fork 全域 `fork-task-mode.json` 未設定為 enabled:false；task-new／task-bind 明確啟用，選取不改 session 操作範圍。缺少此檔時只複製一次含 boolean enabled 的舊 task-mode.json，保留原檔；PR #6 格式略過。
 位置依序採 `WORKTREE_CONSOLE_TASKS_DIR`、fork 設定的 tasksDir、`${WORKTREE_CONSOLE_HOME:-~/.config/worktree-console}/fork-tasks`；每任務 todoGraph 預設 false、boardPath 預設 board.md。看板路徑拒絕正本、台帳、保留目錄與已登錄證據，連結及父層路徑不能繞過保護。
 `task report submit --item <id> --evidence <path> --reviewer <role> [--attempt <id>] [--spec-revision <N>]` 不要求 run；舊身分只進歷史。
-`task report accept --id <report-id> --by <role>` 由指定驗收者完成，同一交易也將報告標為已核對（ack）；reject 保留原 ack，ack 不代替 accept。其他 typed commands 可用 CLI flags 或保留的 --file envelope。
+`task report accept --id <report-id> --by <role>` 由指定驗收者完成，同一交易也將報告標為已核對（ack）；fork 的 reject 同樣標 ack，ack 不代替 accept。fork 的 `--reviewer`／`--by` 只認 commander／總指揮（存成「總指揮」）與 hannah／Hannah（存成「Hannah」），提交時其他角色回 `UNKNOWN_REVIEWER`。其他 typed commands 可用 CLI flags 或保留的 --file envelope。
 `task-bind` 只接受已驗證的 state folder；失效綁定拒絕並提示重新綁定，不退回全機。Markdown-only 預覽匯入與 Focus 接線留 M3b／後續 PR。
 文字時間線只列正本 committed events；read 持交易鎖補建指定 board，生成失敗不撤回事實。
 
@@ -115,7 +115,7 @@ node skills/worktree-console/scripts/console.mjs task --dir /path/to/task valida
 
 | 指令 | data |
 |---|---|
-| `item add` | `kind,title,order,nextAction,sourceRef`；leaf 必須有 completionPolicy；可選 waitingOn、id、attemptId、specRevision（預設 1）、parentId、lineId、blockedBy、日期欄位。初始 queued。 |
+| `item add` | `kind,title,order,nextAction,sourceRef`；leaf 必須有 completionPolicy；可選 waitingOn、id、attemptId、specRevision（預設 1）、parentId、lineId、blockedBy、日期欄位。初始 queued。fork：同一 parent 已有未完成同名項時回 `DUPLICATE_TITLE`（訊息附既有 id），`allowDuplicate:true`（CLI `--allow-duplicate`）才強制新增；CLI 建 leaf 未帶 `--next` 回 `NEXT_REQUIRED`。 |
 | `item update` | `id,changes`；只允許 title、nextAction、waitingOn、sourceRef、lineId（`null` 取消綁定且不再繼承父項的線；需完整 fork 狀態）、scheduledFor、dueAt、revisitAt、blockedBy。`changes.waitingOn:null` 明確刪除等待摘要；省略則保留，儲存 state 仍拒絕 null。完成／取消項先 reopen。 |
 | `item move` | `id,order,parentId?`；parentId:null 移至根層；撞同層 order 或非法階層拒絕，不自動重排。 |
 | `item start` | `id,next?,undo?`；leaf 的 queued 改 doing 但不建 run（核心指令）；`next` 是新的 nextAction；開始前的狀態與下一步存在 item.selfStarted。`undo:true` 在 selfStarted 仍屬目前 attempt、狀態仍是 doing 且沒有進行中 run 時還原。拒絕 group、非 queued、有進行中 run；之後 `run start` 接手並清掉 selfStarted，`run abort` 回到 doing。 |
@@ -123,8 +123,8 @@ node skills/worktree-console/scripts/console.mjs task --dir /path/to/task valida
 | `item cancel` | `id,reason`；group 尚有未完成有效子項時拒絕，須明確先取消子項。 |
 | `question answer` | `id,answer,operations?`；operations 為 `{command,data}[]`，只接受上述 item 指令與 decision record，原子提交。 |
 | `decision record` | `text,sourceRef,id?,supersedes?,affectedItemIds?,at?`；decidedAt 預設由交易產生，`at` 可補記過去時間（含時區的有效 ISO，不可未來）；不產生授權。 |
-| `run start` | `itemId,executor:{host,id},mode,id?,owner?,hostIds?,launch?,label?,next?`；`next` 是 leaf 變 doing 後的 nextAction（預設「等待 run 交付結果」）；先落 `runs/<id>/request.json`。無 launch 時只記錄意圖；有 launch 時 CLI 接著啟動宿主。 |
-| `run submit` | `id,outcome,evidence:string[],reportId?,review?`；只有原 executor 可提交；先落完整結果 manifest，再提交 report 與完成狀態；同 run 只提交一次，owner 換代不阻擋結果。 |
+| `run start` | `itemId|newItem,executor:{host,id},mode,id?,owner?,hostIds?,launch?,label?,next?`；`newItem` 是 item add 的資料（CLI `--new-item`），同一交易新增 leaf 再啟動，被拒時不留下項目；`next` 是 leaf 變 doing 後的 nextAction（預設「等待 run 交付結果」）；先落 `runs/<id>/request.json`。無 launch 時只記錄意圖；有 launch 時 CLI 接著啟動宿主。 |
+| `run submit` | `id,outcome,summary?,evidence:string[],reportId?,review?`；outcome 只收 `success|partial|failed`（其他值 `INVALID_OUTCOME`、不改狀態），觀察寫在 summary（≤22 格，`report submit` 同）；只有原 executor 可提交；先落完整結果 manifest，再提交 report 與完成狀態；同 run 只提交一次，owner 換代不阻擋結果。 |
 | `run abort` | `id,reason`；僅 running／unknown／interrupted 的 run；run 變 aborted，項目若仍 doing 在該 attempt 就回到 run 前的狀態與下一步。 |
 | `rename` | `title`（≤30 格）；reduced 狀態也可用。 |
 | `question ask` | `text,options?,recommendation?,sourceRef?,affectedItemIds?,id?`；status 為 open。 |
@@ -132,7 +132,9 @@ node skills/worktree-console/scripts/console.mjs task --dir /path/to/task valida
 | `line add` | `label,worktree?,ownerRole?,id?`。 |
 | `report accept` | `id,by`；指定驗收者接受目前 review 報告，完成 leaf 並傳播父項。 |
 | `report reject` | `id,by,reason`；指定驗收者拒絕目前交付，項目 blocked。完整理由保存於 acceptance.reason；nextAction 固定為「依拒絕理由修正交付」。 |
-| `report ack` | `id`；只標已讀，包含歷史報告，不變更完成狀態。 |
+| `report ack` | `id`；只標已讀，包含歷史報告，不變更完成狀態。fork 的 `--settled`（不帶 id）一次標完所有已驗收、已拒絕或歷史報告。 |
+
+Fork 每次提交後，項目已完成或取消、或同項目已有較新目前報告時，仍待驗收的舊報告轉為歷史。fork 狀態（有 runs）的 digest reports 段與 ★ 只算目前 attempt 仍待驗收的報告，其餘未核對的併成一行 `+N history`；reduced 狀態的 ★ 維持核心規則。runner 結果補收（durable 或 `submission.json`）接受舊的 `failure`（記成 failed）與自由格式驗收者。
 | `digest` | 與 `task read` 一樣先對帳（取鎖、可能提交待收的 run 結果），旗標 `--dir`、`--section <lines\|doing\|review\|blocked\|waiting\|queued\|parked\|runs\|reports\|questions\|authorizations\|due>`；第一行 `open leaves: N`（非 done／cancelled 的 leaf 數），超過行數預算的群組印剩餘數與 `--section` 指令。reduced 狀態沒有資料的區段不印。 |
 | `read`／`validate` | 不需 envelope；在鎖內補收本機 durable run 結果、讀取／驗證並重試事件鏡像與生成；read 回同 revision 的 state。 |
 
@@ -156,6 +158,7 @@ Run 狀態：`running`、`unknown`、`interrupted` 仍可交付或中止（非�
 - 接管斷掉的交棒鏈：本任務現任總指揮若不是上一個 confirmed claim 的 successor（例如經文件交接、手動開新 session 或重開機續接而接手），可由 `beginTaskHandoff` 保留 generation previous+1 並記 `adoptedFrom`（被接管的 successor）。Herdr 的下一代總指揮交棒，包括原 successor 的 relay，都在保留交易鎖內重新讀取同一 server 的 snapshot 與 commander registry：pane 必須綁定本任務，登記的 `session_id` 不得缺失，且須與 caller 及 live session 一致。證明不成立回 `OWNER_MISMATCH`；上一個 claim 尚未 confirmed，或接管者曾在鏈上出現過時，回 `OWNER_MISMATCH`／`GENERATION_CONFLICT`。既有 claim 的重播／恢復不要求新的現任證明；首代保留與非 Herdr 的 relay 維持原行為。接管只由 `beginTaskHandoff` 呼叫，`handoff prepare` 指令無法自稱接管；同一 role 同時只有一個未 confirmed 的 claim。
 - 交棒鏈依來源角色分開：Stop hook 與訪談轉執行（`console.mjs handoff`）由 `beginSourceHandoff` 先判定來源，再保留 claim。來源的 session、pane 與 herdr 範圍對上本任務某工作線最新的啟動回條，或它是該線 `worker:<線名>` 鏈最新一代已 confirmed 的 successor（successor pane 與 herdr 範圍也要相符），就走 `worker:<線名>` 鏈；否則 registry 有這個 pane＋session＋herdr 範圍綁定本任務的精確登記才走 `commander` 鏈（同 pane 舊 session 的登記不算）；都不成立回 `CLAIM_ROLE`，不認領、不開分頁。watcher 的快取交棒或中控台把範圍委任給來源，只授權操作，不代表來源是總指揮，也不從交棒說明文字判線。工作線 claim 的 `hostIds.actor` 保存委任的總指揮範圍，`task-source-worker.mjs` 以它核對並關閉未綁定的 worker 來源、通知接手者；缺少就保留來源。worker 接手者不綁定任務、不接中控台、不帶總指揮 model 參數，即使來源 worker 曾被手動綁定或登記成中控台。工作線經啟動器換人後，新回條的 worker 可接管該線（記 `adoptedFrom`），被接管者不再代表該線。
 - 同一 generation 已有別人的未 confirmed claim 時仍回 `OWNER_MISMATCH`，訊息列出 claim ID、鏈與代數、phase、原來源 session／pane、目的 pane（與已知 successor）、請求時間與下一步；不自動作廢、不跳代，作廢須經明確授權的 reconcile。
+- `task claim reconcile --id <claim> (--confirm --evidence <接手 transcript> | --void --authorization <授權 id> --reason <理由>)`（fork，持 task lock）只處理該 role 最新一代、尚未 confirmed／void 的 claim，不刪 claim、不改 owner、不跳代，也不查目的 pane 是否還在。`--confirm`：transcript 須有一則非 meta 使用者訊息以「接手交棒：」開頭、提到 claim owner 的 session ID、時間不早於 `handoffRequest.requestedAt`，且 sessionId 不是 owner；它就是 successor（claim 已記不同 successor 回 `SUCCESSOR_CONFLICT`）。`promptHash` 只比對不擋，結果記在 `reconciled.match.hash`：`exact`、`prefix`（訊息在空行後多出同時打的字，前段吻合）、`mismatch` 或 `unrecorded`；有 `goalHash` 時同一 session 之後須有同一段 `/goal`。通過後 phase 改 confirmed、記 successor、confirmedAt 與 `reconciled:{action,at,by,evidence,promptAt,match}`，下一代照接管規則（adoptedFrom）。`--void`：授權須 active、未過期且 `scope` 等於 claim ID（否則 `AUTH_SCOPE`），使用後標 used；claim 改 phase void 並記 `voidedAt`、`voidedBy`、`reason`、`authorizationId`。void 是終態：重播、記錄或接受該 claim 回 `CLAIM_VOID`。上一代 void 時只有通過現任證明（`provenCommander` 或該線證明）的來源能保留 generation+1，新 claim 記 `supersedes`；除了被作廢那代的 owner，鏈上出現過的 session（含被作廢那代記下的 successor）回 `GENERATION_CONFLICT`；`handoff prepare` 自報 generation 同樣拒絕。`--confirm` 的 transcript session 若已在鏈上也拒絕。證據不足回 `CLAIM_EVIDENCE`，已結束或非最新一代回 `CLAIM_SETTLED`。
 - 歸屬比對時，筆記資料夾的 README 若有 `state: <路徑>` 或「待辦正本：魔改版任務 <路徑>」行，且該路徑有 `task-state.json`，這個筆記資料夾與該狀態資料夾視為同一任務：綁狀態資料夾的總指揮可操作 receipt 指向筆記資料夾 `lines/` 的 worker，反之亦然。只影響歸屬判斷，各 pane 綁定的資料夾、看板與範圍狀態路徑不變。
 - `confirmed` 僅代表接手已確認；`sourceProtection.phase` 另記 `retained`（保留來源）、`closing`（關閉及後續核對未完成）、`notifying`（異常通知待補送）或 `completed`。重播恢復未完成的來源保護；Stop hook 的 done 記錄仍恢復未完成核對，但普通 Stop 不補送 notifying。已 completed 不再關閉；retained 可由明確重播重新核對。
 - 關閉來源 pane 前重查 session-bound runs；存活或無法核實都保留 pane 與原因。宿主缺 pane／session 不符不能證明 runner 死亡，仍核對 PID／process-start；存活但 session 無法核實標 unknown。死亡標 `interrupted`，無法核實標 `unknown`，保存下一步；生成看板與 task-view 的 `runAlerts` 都揭露異常，無新增視覺設計。

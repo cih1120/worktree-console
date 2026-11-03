@@ -1,3 +1,4 @@
+import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { fail, commitTask } from "./task-store.mjs";
 import { generateCoreViews } from "./task-core-generated.mjs";
@@ -11,11 +12,13 @@ export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask
 export const FORK_FLAG_OPTIONS = Object.freeze({
   label: { type: "string" }, executor: { type: "string" }, mode: { type: "string" }, recommend: { type: "string" }, text: { type: "string" },
   answer: { type: "string" }, at: { type: "string" }, expires: { type: "string" }, worktree: { type: "string" }, line: { type: "string" }, scope: { type: "string" },
-  option: { type: "string", multiple: true }, supersedes: { type: "string", multiple: true }, "no-line": { type: "boolean" },
+  summary: { type: "string" }, settled: { type: "boolean" }, "new-item": { type: "boolean" }, "allow-duplicate": { type: "boolean" },
+  confirm: { type: "boolean" }, void: { type: "boolean" }, authorization: { type: "string" }, option: { type: "string", multiple: true }, supersedes: { type: "string", multiple: true }, "no-line": { type: "boolean" },
 });
-const FORK_ONLY = new Set([...FORK_COMMANDS.filter((name) => name !== "rename"), "run start", "run submit", "question answer", "decision record"]);
+const FORK_ONLY = new Set([...FORK_COMMANDS.filter((name) => name !== "rename"), "run start", "run submit", "question answer", "decision record", "claim reconcile"]);
 /** Commands that need the full fork state; a reduced state must be upgraded first. */
-export const needsUpgrade = (operation, values = {}) => FORK_ONLY.has(operation) || (operation === "item update" && (values.line !== undefined || values["no-line"]));
+export const needsUpgrade = (operation, values = {}) => FORK_ONLY.has(operation) || (operation === "item update" && (values.line !== undefined || values["no-line"]))
+  || (operation === "report ack" && values.settled !== undefined) || (operation === "report submit" && values.summary !== undefined);
 export const upgradeMessage = (operation) => `「task ${operation}」需要完整 fork 狀態；此任務是 reduced 狀態，請先執行 console.mjs task-upgrade --dir <資料夾>（--check 只檢查）。`;
 
 const text = (value, name) => { if (typeof value !== "string" || !value.trim()) fail("INVALID_COMMAND", `${name} 必須是非空字串`); return value; };
@@ -47,13 +50,55 @@ export function recordedAt(at, now) {
   return new Date(ms).toISOString();
 }
 const CLI_ACTOR = { host: "local", id: "task-cli" };
+// The observation goes in --summary; outcome only says whether the criteria were met.
+export const OUTCOMES = Object.freeze(["success", "partial", "failed"]);
+export function checkOutcome(outcome) {
+  if (!OUTCOMES.includes(outcome)) fail("INVALID_OUTCOME", `--outcome 只接受 ${OUTCOMES.join("|")}；觀察到的結果寫在 --summary <≤22 格>`);
+}
+const REVIEWERS = { commander: "總指揮", "總指揮": "總指揮", hannah: "Hannah" };
+/** The canonical reviewer for a known role name, null for anything else. */
+export const reviewerRole = (value) => (typeof value === "string" ? REVIEWERS[value.trim().toLowerCase()] ?? null : null);
+export function reviewOf(review) {
+  if (review === undefined) return review;
+  const reviewer = reviewerRole(review?.reviewer);
+  if (!reviewer) fail("UNKNOWN_REVIEWER", "--reviewer 只接受 commander（總指揮）或 Hannah");
+  return { ...review, reviewer };
+}
+const review = (v) => (v.reviewer ? { review: { reviewer: v.reviewer, revisitAt: v.revisit ?? new Date(Date.now() + 86400000).toISOString(), nextAction: v.next ?? "核對完成證據" } } : {});
+
+const sameTitle = (a, b) => typeof a === "string" && typeof b === "string" && a.normalize("NFC").trim() === b.normalize("NFC").trim();
+/** A resent add (after a width refusal or a lost reply) must not leave a second open copy. */
+export function checkDuplicateTitle(state, row) {
+  const twin = state.items.find((item) => (item.parentId ?? null) === (row.parentId ?? null) && !["done", "cancelled"].includes(item.status) && sameTitle(item.title, row.title));
+  if (twin) fail("DUPLICATE_TITLE", `同一層已有未完成的同名項目「${twin.title}」（${twin.id}）；要沿用就用這個 id，確定要再加一項請加 --allow-duplicate`);
+}
+const needNext = (v, command) => {
+  if (v.next === undefined) fail("NEXT_REQUIRED", `小項須附下一步：task ${command} --title ${v.title ?? "<名稱>"} --criterion <完成條件> --next <動詞＋對象，≤26 格>`);
+};
+const itemData = (v, state) => ({
+  kind: v.criterion ? "leaf" : "group", title: v.title, nextAction: v.next ?? "依完成條件執行", sourceRef: v.source ?? "README.md",
+  order: v.order === undefined ? Math.max(-1, ...state.items.filter((item) => item.parentId === v.parent).map((item) => item.order)) + 1 : Number(v.order),
+  ...(v.parent ? { parentId: v.parent } : {}),
+  ...(v.criterion ? { completionPolicy: [{ criterion: v.criterion, target: v.target ?? v.criterion, evidenceType: v["evidence-type"] ?? "report", verifier: v.verifier ?? "human" }] } : {}),
+  ...(v["allow-duplicate"] ? { allowDuplicate: true } : {}),
+});
 
 /** Flag shortcuts: returns { operation?, data, actor? } for the commands that have flags, null for everything else. */
 export function forkFlagEnvelope(operation, v, state) {
   const one = (name) => (v[name] === undefined ? {} : { [name]: v[name] });
   switch (operation) {
+    case "item add":
+      if (v.criterion) needNext(v, "item add");
+      return { data: { ...(v.id ? { id: v.id } : {}), ...itemData(v, state) } };
     case "run start": {
       const data = { itemId: v.item, executor: identity(v.executor, CLI_ACTOR), mode: v.mode ?? "independent" };
+      if (v["new-item"]) {
+        if (v.item !== undefined) fail("INVALID_COMMAND", "--new-item 與 --item 不可同時使用");
+        if (!v.criterion) fail("INVALID_COMMAND", "--new-item 須附 --title 與 --criterion");
+        needNext(v, "run start --new-item");
+        delete data.itemId;
+        data.newItem = itemData(v, state);
+      }
       if (v.id) data.id = v.id;
       if (v.label !== undefined) data.label = v.label;
       if (v.next !== undefined) data.next = v.next;
@@ -61,10 +106,17 @@ export function forkFlagEnvelope(operation, v, state) {
     }
     case "run submit": {
       const run = state.runs?.find((entry) => entry.id === v.id);
-      const data = { id: v.id, outcome: v.outcome ?? "success", evidence: v.evidence ? [v.evidence] : [] };
-      if (v.reviewer) data.review = { reviewer: v.reviewer, revisitAt: v.revisit ?? new Date(Date.now() + 86400000).toISOString(), nextAction: v.next ?? "核對完成證據" };
+      const data = { id: v.id, outcome: v.outcome ?? "success", ...one("summary"), evidence: v.evidence ? [v.evidence] : [], ...review(v) };
       return { data, actor: v.executor !== undefined ? identity(v.executor) : (run && sameIdentity(run.executor, CLI_ACTOR) ? run.executor : CLI_ACTOR) };
     }
+    case "report submit":
+      return { data: { ...(v.id ? { id: v.id } : {}), itemId: v.item, outcome: v.outcome ?? "success", ...one("summary"), evidence: v.evidence ? [v.evidence] : [],
+        ...(v.attempt ? { attemptId: v.attempt } : {}), ...(v["spec-revision"] ? { specRevision: Number(v["spec-revision"]) } : {}), ...review(v) } };
+    case "report ack": return v.settled ? { data: { settled: true, ...(v.id ? { id: v.id } : {}) } } : null;
+    case "claim reconcile":
+      if (!v.confirm === !v.void) fail("INVALID_COMMAND", "用法：task claim reconcile --id <claim> (--confirm --evidence <接手 transcript> | --void --authorization <授權 id> --reason <理由>)");
+      return { data: v.confirm ? { id: v.id, action: "confirm", ...(v.evidence !== undefined ? { evidence: path.resolve(v.evidence) } : {}) }
+        : { id: v.id, action: "void", ...one("reason"), ...(v.authorization !== undefined ? { authorizationId: v.authorization } : {}) } };
     case "run abort": return { data: { id: v.id, reason: v.reason } };
     case "rename": return { data: { title: v.title } };
     case "question ask": return { data: { text: v.text, options: v.option ?? [], ...(v.recommend !== undefined ? { recommendation: v.recommend } : {}), ...(v.source !== undefined ? { sourceRef: v.source } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
