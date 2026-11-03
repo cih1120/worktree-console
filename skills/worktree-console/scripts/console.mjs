@@ -1502,6 +1502,7 @@ async function commanderOpenCommand() {
 
 const commands = {
   "commander-open": commanderOpenCommand,
+  hannah: async () => process.exit((await import("./presence.mjs")).presenceMain(positionals, values)),
   "task-new": taskHomeCommand,
   "task-bind": taskHomeCommand,
   "task-unbind": taskHomeCommand,
@@ -1546,7 +1547,7 @@ const commands = {
   nickname,
   prune,
 };
-const OFFLINE = new Set(["board", "task-todos", "task-new", "task-bind", "task-unbind", "task-archive", "task-gc", "task-ack", "report", "distilled", "herdr-report", "focus", "prompt", "prune", "commander-open"]);
+const OFFLINE = new Set(["board", "task-todos", "task-new", "task-bind", "task-unbind", "task-archive", "task-gc", "task-ack", "report", "distilled", "herdr-report", "focus", "prompt", "prune", "commander-open", "hannah"]);
 if (!commands[command]) fail(`未知指令：${command ?? "（未指定）"}\n用法：console.mjs <${Object.keys(commands).join("|")}> ...`);
 if (!OFFLINE.has(command)) manager();
 await commands[command]();
