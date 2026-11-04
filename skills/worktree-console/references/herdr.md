@@ -30,6 +30,15 @@
 
 watcher 啟動與接手沿用 skill 的同範圍鎖：每個任務一支，未綁任務共用 global。`watch.mjs --takeover` 只停止本範圍且程序身分吻合的 watcher，未綁任務的 global 範圍會拒絕（要先 `task-bind`，或使用者明說要接手全機中控台才加 `--takeover-global`）；殘留鎖由腳本核對，不清理其他任務的程序。
 
+## 總指揮一次接手
+
+在新總指揮的 Herdr pane 執行 `node <base>/scripts/console.mjs takeover --dir <任務正本資料夾> [--notes <筆記資料夾>] [--name <名稱>]`：核對並綁定任務、鎖內分配代數、替獨占分頁改名、更新格式相符的筆記 README，最後列出 watcher、Claude 名稱與任務現況的逐步收據。前任分頁只列出保留，絕不關閉。同一 session 與 pane 重跑沿用代數；尚未有 session 身分時不判定為同一次接手。
+
+腳本不會自行啟動背景 watcher，也無法替已啟動的 Claude 改對話名稱；照收據執行 `watch.mjs --takeover` 與 `/rename`。Hannah 在尚未啟動 Claude 的普通 Herdr shell pane 可加 `--launch`：只完成綁定並算出代數，不寫收據、不改分頁、不動筆記，以前景 `claude -n <分頁名>` 啟動接手指令；新 session 自己跑 takeover 時會拿到同一個代數並完成其餘步驟，不必手打 `/rename`。
+
+綁定之後的「身分核對」確認三個值一致：本 pane 的登記檔 session、herdr 回報的 agent session、本 session。同一分頁換過 Claude session（`/clear`、重開、接手）時 herdr 可能還記著舊的，takeover 會替本 pane 送一次與 herdr SessionStart hook 相同的 `herdr pane report-agent-session <pane> --source herdr:claude --agent claude --agent-session-id <本 session>`；仍不一致就失敗並印出三個值，筆記 README 不改。只想核對或修身分時用 `console.mjs identity`（只印三個值）或 `identity --sync`（重綁本 pane、回報 herdr）；總指揮動作被「session 身分已變更」拒絕時，訊息會列出同樣三個值。
+
+
 ## 開工（取代 kickoff.md 的 orca 步驟）
 
 1. 讀票：`node <base>/scripts/linear.mjs issue <KEY-n>`。回傳已含母票（`母票：…`）與母票的 branch，不必另外反查；其餘對齊步驟照 `kickoff.md`。
@@ -58,3 +67,7 @@ herdr 自動交棒只在舊 session 已登記為中控台且綁定任務時，�
 ## 試跑與評估
 
 使用者要看 herdr 版準不準時跑 `console.mjs herdr-report`，把印出的路徑與結論段原樣貼出。結論只有兩種：「herdr 版可以放心用」（補判斷後 session 異常佔全部狀態讀取不到 5%，且人工誤判裡沒有任何一次「實際在等使用者回應或授權，看板卻顯示執行中或回覆完畢」），或「還不行＋原因」。
+
+## worker 回報：`console.mjs notify`
+
+worker 交回報用 `node <console.mjs> notify --dir <任務正本資料夾> --line <工作線> --text <一句話> --report <報告路徑>`，不要在交接文件寫總指揮的 pane 代號。指令先把回報存進任務收件匣，再找目前登記、session 對得上的總指揮分頁送出；送不到時印出原因，總指揮的 watcher 下一輪會轉交。要讓重送不重複，給 `--id <名稱>`（英數字、底線、連字號）；不給 id 時每次都是新的一則。

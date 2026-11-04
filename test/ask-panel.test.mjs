@@ -156,7 +156,7 @@ test("每則訊息列出未答題與確切的回答指令；自動訊息與沒�
   const text = out.hookSpecificOutput.additionalContext;
   assert.equal(out.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   assert.match(text, /待回答 2 題/);
-  assert.match(text, /（auq-toolu_1-0）/);
+  assert.match(text, /（auq-toolu_1-0[，）]/);
   assert.ok(text.includes(`task question answer --dir ${c.root}`), text);
   assert.equal(c.run("user-prompt", { prompt: "（中控台自動訊息，不是使用者的新指令）只回「收到」" }).out, null);
 });
@@ -198,6 +198,7 @@ function transcript(c, entries) {
 const prompt = (text) => ({ type: "user", message: { role: "user", content: text } });
 const said = (text) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
 const tool = (name, input) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "x", name, input }] } });
+const toolWithId = (id, name, input) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
 
 test("結尾問句沒登記時 Stop 擋一次並附確切的登記指令", (t) => {
   const c = commander(t);
@@ -208,16 +209,47 @@ test("結尾問句沒登記時 Stop 擋一次並附確切的登記指令", (t) =
   assert.equal(c.run("stop", { transcript_path: file, last_assistant_message: "要先修登入還是結帳？", stop_hook_active: true }).out, null);
 });
 
-test("本回合已登記或已開選單、或不是問句時 Stop 放行", (t) => {
+// A Bash `question ask` of this turn and the JSON it printed.
+const askCall = (id, command = "node console.mjs task question ask --text 先修哪個") => ({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } });
+const askResult = (id, output) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: output }] } });
+
+test("本回合真的登記了（question ask 印出的 id 在面板上，或選單有登記）、或不是問句時 Stop 放行", (t) => {
   const c = commander(t);
-  const filed = transcript(c, [prompt("看一下"), tool("Bash", { command: "node console.mjs task question ask --text 先修哪個" }), said("要先修登入還是結帳？")]);
+  assert.equal(cli(c, ["question", "ask", "--text", "先修登入還是結帳", "--id", "q1"]).status, 0);
+  const filed = transcript(c, [prompt("看一下"), askCall("b1"), askResult("b1", '{"result":{"id":"q1"},"revision":9}'), said("要先修登入還是結帳？")]);
   assert.equal(c.run("stop", { transcript_path: filed }).out, null);
-  const menuTurn = transcript(c, [prompt("看一下"), tool("AskUserQuestion", { questions: MENU }), said("收到，要先修哪個？")]);
+  c.run("pre-tool-use", menu());
+  const menuTurn = transcript(c, [prompt("看一下"), toolWithId("toolu_1", "AskUserQuestion", { questions: MENU }), said("收到，要先修哪個？")]);
   assert.equal(c.run("stop", { transcript_path: menuTurn }).out, null);
-  const earlier = transcript(c, [prompt("a"), tool("AskUserQuestion", { questions: MENU }), prompt("b"), said("要先修哪個？")]);
+  const earlier = transcript(c, [prompt("a"), toolWithId("toolu_1", "AskUserQuestion", { questions: MENU }), prompt("b"), said("要先修哪個？")]);
   assert.equal(c.run("stop", { transcript_path: earlier }).out.decision, "block");
   const plain = transcript(c, [prompt("看一下"), said("要繼續嗎？")]);
   assert.equal(c.run("stop", { transcript_path: plain }).out, null);
+});
+
+test("Stop：question ask 失敗、或沒印出面板上的 id、或選單沒登記到，都不算登記", (t) => {
+  const c = commander(t);
+  const failed = transcript(c, [prompt("看一下"), askCall("b1"), askResult("b1", '{"ok":false,"code":"INVALID_STATE"}'), said("要先修登入還是結帳？")]);
+  assert.equal(c.run("stop", { transcript_path: failed }).out.decision, "block");
+  const noResult = transcript(c, [prompt("看一下"), askCall("b2"), said("要先修登入還是結帳？")]);
+  assert.equal(c.run("stop", { transcript_path: noResult }).out.decision, "block");
+  const unfiledMenu = transcript(c, [prompt("看一下"), toolWithId("toolu_none", "AskUserQuestion", { questions: MENU }), said("收到，要先修哪個？")]);
+  assert.equal(c.run("stop", { transcript_path: unfiledMenu }).out.decision, "block");
+});
+
+test("Stop：別的 session 同時登記了題目，這個 session 自己沒登記的新題仍擋", (t) => {
+  const c = commander(t);
+  assert.equal(cli(c, ["question", "ask", "--text", "worker 自己的題目", "--id", "w1"]).status, 0);
+  const mine = transcript(c, [prompt("看一下"), said("要先修登入還是結帳？")]);
+  assert.equal(c.run("stop", { transcript_path: mine }).out.decision, "block");
+});
+
+test("選單兩題中只有第二題是新登記的，也算本回合有登記", (t) => {
+  const c = commander(t);
+  assert.equal(cli(c, ["question", "ask", "--text", "部署：要現在把它合進 integ 並部署嗎？", "--source", "AskUserQuestion: mod-polish 已經過 review。要現在把它合進 integ 並部署嗎？", "--id", "q-old"]).status, 0);
+  c.run("pre-tool-use", menu());
+  const turn = transcript(c, [prompt("看一下"), toolWithId("toolu_1", "AskUserQuestion", { questions: MENU }), said("收到，要先修哪個？")]);
+  assert.equal(c.run("stop", { transcript_path: turn }).out, null);
 });
 
 test("前幾輪已登記、這輪重提的問題 Stop 放行", (t) => {
@@ -227,4 +259,53 @@ test("前幾輪已登記、這輪重提的問題 Stop 放行", (t) => {
   assert.equal(c.run("stop", { transcript_path: again }).out, null);
   const plusNew = transcript(c, [prompt("嗯"), said("mod-polish 要不要併進整合分支？另外要不要今天部署？")]);
   assert.equal(c.run("stop", { transcript_path: plusNew }).out.decision, "block");
+});
+
+test("離線時任何 session 的選單都拒絕且不登記", (t) => {
+  for (const registered of [true, false]) {
+    const c = commander(t, { registered, enabled: registered, bound: registered });
+    fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true, since: "2026-11-03T23:10:00Z" }));
+    const output = c.run("pre-tool-use", menu()).out.hookSpecificOutput;
+    assert.equal(output.permissionDecision, "deny");
+    assert.match(output.permissionDecisionReason, /2026-11-03T23:10:00Z.*不開選單/);
+    assert.deepEqual(c.questions(), []);
+  }
+});
+
+test("使用者訊息先附離線提醒再附待回答提醒", (t) => {
+  const c = commander(t);
+  cli(c, ["question", "ask", "--text", "要選哪個", "--id", "q-offline"]);
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true }));
+  const text = c.run("user-prompt", { prompt: "繼續" }).out.hookSpecificOutput.additionalContext;
+  assert.match(text, /^（中控台自動提醒）Hannah 目前標記離線/);
+  assert.ok(text.indexOf("hannah online") < text.indexOf("任務待回答"));
+  const worker = commander(t, { registered: false, bound: false, enabled: false });
+  fs.writeFileSync(path.join(worker.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true }));
+  assert.match(worker.run("user-prompt", { prompt: "繼續" }).out.hookSpecificOutput.additionalContext, /hannah online/);
+});
+
+test("自動訊息不附離線提醒", (t) => {
+  const c = commander(t);
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true }));
+  for (const prompt of ["（中控台自動提醒）繼續", "<worker>繼續</worker>"]) assert.equal(c.run("user-prompt", { prompt }).out, null);
+});
+
+test("選單開了但沒有完成（取消或失敗）時，提醒標出「選單沒有完成」；選完就不標", (t) => {
+  const c = commander(t);
+  c.run("pre-tool-use", menu());
+  let text = c.run("user-prompt", { prompt: "剛剛選單怎麼了" }).out.hookSpecificOutput.additionalContext;
+  assert.match(text, /auq-toolu_1-0，選單沒有完成/);
+  c.run("post-tool-use", { ...menu(), tool_response: { answers: { [MENU[0].question]: "先不要" } } });
+  text = c.run("user-prompt", { prompt: "好" }).out.hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(text, /選單沒有完成/);
+});
+
+test("選單題的完整選項與建議存進面板，面板列是截短版", (t) => {
+  const c = commander(t);
+  const long = [{ header: "版面", question: "展示頁要先改哪個版面？", multiSelect: false, options: [{ label: "先改作品集 zoom-out-ux 展示頁的全部文字 (Recommended)", description: "" }, { label: "面板", description: "" }] }];
+  c.run("pre-tool-use", { tool_name: "AskUserQuestion", tool_use_id: "toolu_long", tool_input: { questions: long } });
+  const question = c.questions()[0];
+  assert.ok(displayWidth(question.options[0]) <= 24);
+  assert.deepEqual(question.optionsFull, ["先改作品集 zoom-out-ux 展示頁的全部文字", "面板"]);
+  assert.equal(question.recommendation, "先改作品集 zoom-out-ux 展示頁的全部文字");
 });

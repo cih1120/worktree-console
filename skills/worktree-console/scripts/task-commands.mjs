@@ -2,15 +2,17 @@ import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
 import { coreTaskMain } from "./task-core-cli.mjs";
 import { DIGEST_COMMANDS } from "./task-digest.mjs";
+import { OUTWARD_COMMANDS } from "./task-outward.mjs";
+import { RECONCILE_COMMANDS } from "./task-reconcile.mjs";
 import { atomicWrite, writeIfChanged, taskPath, commitTask, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
-import { evaluateCompletion, propagateCompletion, currentReport, settleReports, superseded } from "./task-completion.mjs";
+import { evaluateCompletion, propagateCompletion, currentReport, settleReports, superseded, isMechanicalVerifier } from "./task-completion.mjs";
 import { generateTaskViews } from "./task-generated.mjs";
 import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff, reconcileClaim } from "./task-claims.mjs";
 import { activeRun, launchTaskRun, RUN_START_NEXT } from "./task-runs.mjs";
 import { taskRunHost } from "./task-run-host.mjs";
 import { applyTaskOperation, checkSubmissionEvidence } from "./task-core-commands.mjs";
-import { validateTaskState } from "./task-schema.mjs";
-import { FORK_FLAG_OPTIONS, FORK_COMMANDS, forkOperation, bindItemLine, forkFlagEnvelope, recordedAt, checkOutcome, reviewerRole, reviewOf, checkDuplicateTitle } from "./task-fork-commands.mjs";
+import { validateTaskState, DISPLAY_LIMITS } from "./task-schema.mjs";
+import { FORK_FLAG_OPTIONS, FORK_COMMANDS, lineBlockers, forkOperation, bindItemLine, forkFlagEnvelope, recordedAt, checkOutcome, reviewerRole, reviewOf, checkDuplicateTitle, fitDisplay, pruneFullText } from "./task-fork-commands.mjs";
 
 const text = (value, name) => {
   if (typeof value !== "string" || !value.trim()) fail("INVALID_COMMAND", `${name} 必須是非空字串`);
@@ -49,7 +51,53 @@ function durableResult(root, run) {
     || result.requestHash !== requestHash("run submit", result.submission)) fail("INVALID_RESULT", "durable 結果的來源或指令身分不符");
   return result;
 }
+// Over-wide panel text is clipped on the way in; the full wording goes onto the row the command wrote.
+function fitFields(source, fields) {
+  const fitted = { ...source };
+  const full = {};
+  for (const [field, max] of fields) {
+    if (typeof fitted[field] !== "string") continue;
+    const fit = fitDisplay(fitted[field], max);
+    fitted[field] = fit.shown;
+    if (fit.full !== undefined) full[`${field}Full`] = fit.full;
+  }
+  return { fitted, full };
+}
+const ITEM_TEXT = [["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]];
+function fitInput(command, data) {
+  const none = { data, place: () => {} };
+  if (!data || typeof data !== "object" || Array.isArray(data)) return none;
+  const onto = (collection, idOf, full) => (state, result) => {
+    const row = Object.keys(full).length && state[collection].find((entry) => entry.id === idOf(result));
+    if (row) Object.assign(row, full);
+  };
+  switch (command) {
+    case "item add": { const { fitted, full } = fitFields(data, ITEM_TEXT); return { data: fitted, place: onto("items", (result) => result.id, full) }; }
+    case "item update": {
+      if (!data.changes || typeof data.changes !== "object") return none;
+      const { fitted, full } = fitFields(data.changes, ITEM_TEXT);
+      return { data: { ...data, changes: fitted }, place: onto("items", () => data.id, full) };
+    }
+    case "run start": {
+      const { fitted, full } = fitFields(data, [["next", DISPLAY_LIMITS.nextAction]]);
+      return { data: fitted, place: onto("items", (result) => result.itemId ?? data.itemId, full.nextFull === undefined ? {} : { nextActionFull: full.nextFull }) };
+    }
+    case "run submit":
+    case "report submit": { const { fitted, full } = fitFields(data, [["summary", DISPLAY_LIMITS.summary]]); return { data: fitted, place: onto("reports", (result) => result.id, full) }; }
+    default: return none;
+  }
+}
+/** Unread reports that need no decision any more: history, superseded, already accepted or rejected, or no longer current. */
+export const settledReports = (state) => state.reports.filter((report) => !report.ack && (report.history || superseded(state, report) || report.acceptance?.status !== "pending"
+  || !currentReport(find(state, "items", report.itemId), report)));
+const operationsDigest = (operations = []) => createHash("sha256").update(JSON.stringify(canonical(operations))).digest("hex");
 function typedOperation(root, state, command, data, now, actor, fault, submission, recovering = false) {
+  const input = fitInput(command, data);
+  const result = applyTyped(root, state, command, input.data, now, actor, fault, submission, recovering);
+  input.place(state, result);
+  return result;
+}
+function applyTyped(root, state, command, data, now, actor, fault, submission, recovering) {
   switch (command) {
     case "question answer": {
       keys(data, ["id", "answer", "operations"]);
@@ -60,9 +108,11 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
       if (data.operations !== undefined && !Array.isArray(data.operations)) fail("INVALID_COMMAND", "operations 必須是陣列");
       for (const op of data.operations ?? []) {
         keys(op, ["command", "data"]);
-        if (!["item add", "item update", "item move", "item reopen", "item cancel", "decision record"].includes(op.command)) fail("INVALID_COMMAND", "回答只接受項目與決策 typed operations");
+        if (!["item add", "item update", "item move", "item reopen", "item cancel", "item wait", "item park", "item resume", "decision record"].includes(op.command)) fail("INVALID_COMMAND", "回答只接受項目與決策 typed operations");
         results.push(typedOperation(root, state, op.command, op.data, now, actor, fault));
       }
+      if (results.length) question.applied = data.operations.map((op, i) => ({ command: op.command, id: results[i]?.id }));
+      question.appliedDigest = operationsDigest(data.operations);
       return { id: question.id, operations: results };
     }
     case "decision record": {
@@ -91,7 +141,7 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
         keys(run.launch, ["argv", "cwd", "report"]);
         keys(run.launch.report, ["evidence", "review"]);
         checkSubmissionEvidence(root, run.launch.report.evidence);
-        if (item.completionPolicy.some((criterion) => criterion.verifier !== "sha256") && !run.launch.report.review) fail("REVIEW_REQUIRED", "runner 交付須指定驗收者與下一步");
+        if (item.completionPolicy.some((criterion) => !isMechanicalVerifier(criterion.verifier)) && !run.launch.report.review) fail("REVIEW_REQUIRED", "runner 交付須指定驗收者與下一步");
         run.launchLabel = `r-${createHash("sha256").update(JSON.stringify([state.taskId, run.id])).digest("hex").slice(0, 10)}`;
         run.hostIds.ownerPane = run.hostIds.pane;
         if (run.launch.report.review !== undefined) run.launch = { ...run.launch, report: { ...run.launch.report, review: reviewOf(run.launch.report.review) } };
@@ -152,8 +202,7 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
       if (data?.settled === undefined) return applyTaskOperation(root, state, command, data, now);
       keys(data, ["settled"]);
       if (data.settled !== true) fail("INVALID_COMMAND", "settled 必須是 true");
-      const acked = state.reports.filter((report) => !report.ack && (report.history || superseded(state, report) || report.acceptance?.status !== "pending"
-        || !currentReport(find(state, "items", report.itemId), report)));
+      const acked = settledReports(state);
       for (const report of acked) report.ack = true;
       return { acked: acked.map((report) => report.id) };
     }
@@ -181,6 +230,7 @@ function transaction(root, command, envelope, options) {
     const result = typedOperation(root, state, command, envelope.data, now, envelope.actor, options.fault, envelope, options.recovering);
     propagateCompletion(state);
     settleReports(state);
+    pruneFullText(state);
     return result;
   } };
 }
@@ -210,8 +260,55 @@ export function executeTaskCommand(root, command, envelope = {}, options = {}) {
   }, validateTaskState);
   return commitTask(root, transaction(root, command, envelope, options));
 }
+// The same path coreTaskMain takes for a flag command, for the commands below that first decide whether to write at all.
+async function runFlagCommand(root, operation, values, execute) {
+  const state = readTask(root);
+  const custom = values.file ? null : forkFlagEnvelope(operation, values, state) ?? { data: { id: values.id } };
+  const envelope = values.file ? JSON.parse(fs.readFileSync(values.file, "utf8")) : { commandId: randomUUID(), expectedRevision: state.revision, actor: custom.actor ?? { host: "local", id: "task-cli" }, data: custom.data };
+  const result = await execute(root, operation, envelope);
+  console.log(JSON.stringify(result));
+  return result.viewErrors?.length || result.collectionErrors?.length ? 2 : 0;
+}
+// Closing a line and settling acks change what the panel shows; both preview first and write only when asked.
+const PREVIEW_COMMANDS = Object.freeze({
+  async "line close"({ root, values, execute }) {
+    if (values.yes || values.file) return runFlagCommand(root, "line close", values, execute);
+    const state = readTask(root, validateTaskState);
+    const line = find(state, "lines", text(values.id, "--id"));
+    const blockers = lineBlockers(state, line.id);
+    console.log(JSON.stringify({ ok: true, preview: true, line: { id: line.id, label: line.label, status: line.status ?? "open" }, blockers,
+      next: blockers.length ? "先處理以上項目；關線不會代為驗收或取消" : "確認後加 --yes 關線" }));
+    return 0;
+  },
+  // A lost reply makes the commander answer again; the same answer to an answered question is not a second write.
+  async "question answer"({ root, values, execute }) {
+    if (!values.file) {
+      const state = readTask(root, validateTaskState);
+      const question = state.questions.find((entry) => entry.id === values.id);
+      if (question?.status === "answered" && question.answer === values.answer) {
+        // A replay only when the resend asks for the same changes; different item flags are a new request, not a lost reply.
+        const asked = operationsDigest(forkFlagEnvelope("question answer", values, state).data.operations);
+        // Answers recorded before the digest existed can be matched only when neither side changed anything.
+        if (asked !== (question.appliedDigest ?? (question.applied?.length ? null : operationsDigest()))) {
+          fail("QUESTION_CLOSED", "這題已用同一答案回答過，但這次要求的項目變更不同；改用 task item 指令直接改項目");
+        }
+        console.log(JSON.stringify({ ok: true, replay: true, id: question.id, applied: question.applied ?? [], revision: state.revision }));
+        return 0;
+      }
+    }
+    return runFlagCommand(root, "question answer", values, execute);
+  },
+  async "report ack"({ root, values, execute }) {
+    if (!values.preview) return runFlagCommand(root, "report ack", values, execute);
+    if (!values.settled) fail("INVALID_COMMAND", "--preview 只搭配 --settled");
+    const state = readTask(root, validateTaskState);
+    const titleOf = (report) => state.items.find((item) => item.id === report.itemId)?.title ?? report.itemId;
+    console.log(JSON.stringify({ ok: true, preview: true, wouldAck: settledReports(state).map((report) => ({ id: report.id, item: titleOf(report), acceptance: report.acceptance?.status, history: report.history === true })) }));
+    return 0;
+  },
+});
 export async function taskMain(args, options = {}) {
-  return coreTaskMain("task", args, { ...options, flagEnvelope: forkFlagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: DIGEST_COMMANDS, execute: async (root, command, envelope = {}) => {
+  return coreTaskMain("task", args, { ...options, flagEnvelope: forkFlagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS }, execute: async (root, command, envelope = {}) => {
     const result = command === "run launch"
       ? { result: await launchTaskRun(root, envelope.data.id, taskRunHost(root)), revision: readTask(root, validateTaskState).revision, viewErrors: [] }
       : executeTaskCommand(root, command, envelope);

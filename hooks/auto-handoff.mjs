@@ -10,9 +10,10 @@ import { beginSourceHandoff, handoffRole, recordTaskPane, markTaskHandoffUnknown
 import { readTask } from "../skills/worktree-console/scripts/task-store.mjs";
 import { bindTask, hasOwnEntry, unbindTask } from "../skills/worktree-console/scripts/task-home.mjs";
 import { GLOBAL_CONSOLE_TEXT, boundConsoleText, consoleRoleFor } from "./console-handoff-role.mjs";
-import { describeBackground, waitForBackground } from "./handoff-background.mjs";
+import { backgroundItems, backgroundSection, describeBackground, waitForBackground } from "./handoff-background.mjs";
 import { dispatchBlock, enterHandoff, flagKeptNotice, flagPath, releaseFlag } from "./handoff-dispatch.mjs";
 import { describeExtras, extraConfig, noteAsk, resolveClaudeArgs, runAfterNote, shellArgs, withNoteEffort } from "./handoff-config.mjs";
+import { readPresence } from "../skills/worktree-console/scripts/presence.mjs";
 
 let handoffScope = null;
 const currentScope = () => handoffScope ?? readCommanderScope();
@@ -195,6 +196,11 @@ function textOf(content) {
   if (!Array.isArray(content)) return "";
   return content.filter((p) => p.type === "text").map((p) => p.text ?? "").join("\n");
 }
+
+/** A prompt a person sent: not meta, a sidechain, a tool result, or a system-sourced user entry such as a background task notification. */
+export const realPrompt = (e) => e.type === "user" && !e.isMeta && !e.isSidechain && e.promptSource !== "system"
+  && (e.origin?.kind == null || e.origin.kind === "human") && textOf(e.message?.content).trim() !== ""
+  && !(Array.isArray(e.message?.content) && e.message.content.some((p) => p.type === "tool_result"));
 
 // The last `/worktree-console:handoff` the user typed (bare `/handoff` is the personal doc-only skill; or this plugin's handoff skill the model loaded; a bare or other-plugin `handoff` skill is not a relay request), by entry uuid.
 export function manualTrigger(entries) {
@@ -581,8 +587,8 @@ function herdrBin() {
   return process.env.HERDR_BIN || "herdr";
 }
 
-export function herdr(args, { raw = false } = {}) {
-  const res = spawnSync(herdrBin(), args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+export function herdr(args, { raw = false, timeout } = {}) {
+  const res = spawnSync(herdrBin(), args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout });
   if (res.error) return { ok: false, error: { code: "unreachable", message: res.error.message } };
   const parse = (t) => {
     try {
@@ -786,6 +792,32 @@ async function herdrHandoff(ctx) {
 // True while this session has live or unknown dispatches: the notice is printed and the caller ends the Stop without claiming,
 // consuming a trigger or starting anything. Automatic triggers repeat the same notice only once; a manual or cache one always speaks.
 // Only the dispatches decide: the waitForBackground deferral count never releases this.
+const SUBMIT = /console\.mjs['"]?\s+task\b[\s\S]*\b(?:run|report)\s+submit\b/;
+const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+/** The tool_use id of the run or report hand-in the task accepted, when no file change or new user prompt came after it; else null. */
+export function deliveredWork(entries) {
+  const results = new Map();
+  for (const e of entries) {
+    if (e.type !== "user" || !Array.isArray(e.message?.content)) continue;
+    for (const part of e.message.content) if (part.type === "tool_result") results.set(part.tool_use_id, part);
+  }
+  let delivered = null;
+  for (const e of entries) {
+    if (realPrompt(e)) delivered = null;
+    if (e.type !== "assistant" || !Array.isArray(e.message?.content)) continue;
+    for (const part of e.message.content) {
+      if (part.type !== "tool_use") continue;
+      if (EDITS.has(part.name)) delivered = null;
+      else if (part.name === "Bash" && SUBMIT.test(String(part.input?.command ?? ""))) {
+        const result = results.get(part.id);
+        const output = typeof result?.content === "string" ? result.content : (result?.content ?? []).map((c) => c.text ?? "").join("");
+        if (result && !result.is_error && output.includes('"revision"')) delivered = part.id;
+      }
+    }
+  }
+  return delivered;
+}
+
 function holdForDispatch(session, st, quiet) {
   const notice = dispatchBlock(session);
   if (!notice) return false;
@@ -826,6 +858,16 @@ async function stop(input) {
     if (!manual && !cache) {
       if (optedOut() || cfg.enabled !== true || !m || throwaway(input.cwd)) return;
       if (m.used < cfg.ratio * m.window) return;
+    }
+    if (!manual) {
+      const term = terminalOf();
+      const handIn = deliveredWork(entries);
+      if (handIn && !(term && continuesAsConsole(roleOf(term, session)))) {
+        if (fs.existsSync(eventFile(session))) updateEvent(session, { status: "held", held: "delivered" });
+        if (st.deliveredNotice === handIn) return;
+        writeJson(stateFile(session), { ...st, deliveredNotice: handIn });
+        return tellUser("本 session 已交出成果（run／report submit），不自動換人；還要繼續做就用 /worktree-console:handoff 手動交棒。");
+      }
     }
     if (holdForDispatch(session, st, !manual && !cache)) return;
     delete st.dispatchNotice;
@@ -882,8 +924,18 @@ async function stop(input) {
   requireHandoff(input);
   if (!fs.readFileSync(note, "utf8").includes(APPENDIX)) {
     fs.appendFileSync(note, appendix({ reason, cwd: input.cwd, question: p.question, goal: p.goal }));
+    // With waitForBackground on, work still running when the deferrals ran out is named so the successor can look for its result.
+    const left = readConfig().waitForBackground ? backgroundItems(input.transcript_path) ?? [] : [];
+    if (left.length) fs.appendFileSync(note, backgroundSection(left));
   }
   const handoffNote = await runAfterNote(readConfig().afterNote, { note, session, cwd: input.cwd, task: currentScope().task ?? "" }, (afterNote) => updateEvent(session, { afterNote }));
+  const presence = readPresence();
+  if (!p.manual && (presence.offline || presence.noHandoff) && !resumeProtection) {
+    st.done = true;
+    writeJson(stateFile(session), st);
+    updateEvent(session, { status: "held", held: presence.offline ? "offline" : "no-handoff" });
+    return tellUser(`Hannah 離線／要求不交接：交棒說明已寫好 ${handoffNote}，不開接班對話。她回來後再決定。`);
+  }
   const term = terminalOf();
   const oldHandle = term?.handle;
   // The last chance to refuse: flag first so no dispatch can register, then the query. A resumed close starts no successor.
