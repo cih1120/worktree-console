@@ -64,13 +64,40 @@ are English.
 - 無任務時顯示沿用上游，但已被任務認領的 sessions 禁止操作。登記目錄本身讀不到時 `reason` 非空：看板只顯示原因、不列全機 sessions。單一壞檔逐筆處理：只有 `{task, at}` 的舊格式登記仍認領該任務 receipts、不認領 pane；能指出所屬任務的壞登記／壞 receipt 讓該任務的操作暫停（自己 pane 除外），指不出任務的壞登記讓未認領 sessions 的操作暫停；看板照常顯示並以 `notice` 一行說明。receipt 值 `-` 代表空欄位；`HERDR_SESSION` 未設定時以空字串比對。mutation 被拒回傳 `{ok:false, reason}`。每次送文字、按鍵、建立／關閉 pane、封存、移除 worktree 前，用 `checkMutation()` 重讀來源與 session 身分；不可用先前清單當授權。
 - watcher 以 task path（未綁任務為 `global`）持有鎖；takeover 只動同範圍且程序身分吻合的鎖。任務的 keepalive 與 handoff sessions／notes／events 放在各 home 的 `scopes/<scopeName(key)>/`；global 使用原路徑。快取交棒只接受同範圍 `handing` 紀錄授權的確切 session；Stop hook 仍重查來源、新 pane 與 ownership。保留上游時序、門檻與訊息。
 
+## Presence (fork)
+
+- `presence.mjs` 共用 `${WORKTREE_CONSOLE_HOME:-~/.config/worktree-console}/presence.json`；離線只由明確 `hannah online` 清除，該指令也清除不交接。檔案遺失或損壞視為在線。
+- 離線或不交接時，自動交棒仍寫說明但不開接班對話；watcher 保留續命、暫停快取交棒，手動交棒照常。離線對所有 session 拒絕 AskUserQuestion，不登記選單；一般訊息先提醒本人執行 `hannah online`，自動訊息維持離線。
+- 離線不是授權：推送、部署、合併、改設定仍等 Hannah 明確點頭。測試在 `test/presence.test.mjs` 與三個讀取入口原有測試檔。
+
+## Takeover (fork)
+
+- `console.mjs takeover --dir <任務> [--notes] [--name] [--launch]`（`takeover.mjs`）逐步印收據、最後一行 `takeover-receipt`，可重跑：同 session＋pane 沿用代數（換 `--name` 只改名）；代數在任務交易鎖（Markdown 任務用同一種檔案鎖 `.console/takeover.lock`，`task-store.mjs` 的 `holdFile`：擁有者程序確定不在才回收，回收在該 inode 專屬仲裁下重驗身分）內取 max(分頁、筆記 README、`.console/takeovers.json`)+1；寫筆記 README 也在同一把鎖內，鎖內重讀收據與 README，已有較新代數就拒寫（沿用舊收據重跑的前任也一樣）。只改沒有其他 pane 的本分頁；前任分頁只列出，絕不關閉。
+- 綁定比對任務與 session id；「身分核對」要求登記檔、herdr agent session、本 session 三者一致，herdr 落後時送 `pane report-agent-session`（pane id 在前），仍不一致就失敗並印三個值，筆記 README 第 1、2 行只在核對通過後改（只改固定格式）。`--launch` 不寫收據、不改分頁與筆記，交給被啟動的 session 自己的 takeover。`console.mjs identity [--sync]` 單獨核對／修復；`checkMutation` 與總指揮動作的身分拒絕訊息附三個值。
+- 測試在 `test/takeover.test.mjs`（fake herdr 的 `pane report-agent-session`，`FAKE_HERDR_STALE_SESSION` 模擬 herdr 不跟上）。
+
+## Worker inbox (fork)
+
+- `console.mjs notify --dir <任務> --line <線> --text <訊息> [--report <路徑>] [--id]`（`task-inbox.mjs`）先把回報寫進 `<任務>/.console/inbox/<id>.json`，再找現任總指揮投遞：registry 裡指向本任務、同 herdr scope、session 有值，且 pane 存活、live agent session 等於登記值的唯一一筆；不收呼叫者給的 pane。送不到（選單中、session 已換、多個總指揮）留 pending 與原因，結束碼仍 0。id 預設每次新產生；只有明給 `--id`（限 `[A-Za-z0-9_-]`）才把重送當同一則、不再送。送出與改寫訊息檔前先取得 `<id>.sending` 認領（與任務交易鎖同一個 `holdFile`），notify 與 watcher 只有持有者能送或標 delivered，只釋放自己的認領；認領只在持有程序確定不在時接手，不依逾時；送進 herdr 限 20 秒。
+- watcher 每輪先把綁定任務（經 `taskIdentity`）的 pending 訊息以 `[收件匣]` 印給總指揮、標 delivered 並結束；變化與未回答清單排除自己的分頁（paneKey 或 handle）；沒綁任務時自己的分頁本來就藏起來，綁定任務時才靠這個排除（`test/commander-scope.test.mjs` 以綁定總指揮在 main checkout 變異常重現）。
+- auto-handoff：自動觸發（門檻或快取）時，本 session 已有成功的 `task run submit`／`report submit`（tool_result 非錯誤且含 `"revision"`）且之後沒有 Edit／Write／MultiEdit／NotebookEdit 也沒有真人訊息，就不換人、只提示（同一次交出只提示一次）；綁定任務的總指揮不適用，手動交棒照常。`waitForBackground` 開啟時交棒說明附「交棒時仍在跑的背景工作」。測試在 `test/task-inbox.test.mjs`、`test/auto-handoff-background.test.mjs`。
+
 ## Ask panel (fork)
 
 - `hooks/ask-panel.mjs` 讓總指揮問 Hannah 的題自己進任務「待回答」：設定 `${AUTO_HANDOFF_HOME}/config.json` 的 `askPanel.enabled`（`enable|disable|status`，預設關）；只在 herdr pane、`consoleRoleFor` 為 bound 時動作，正本是綁定資料夾或其 README 指向的狀態資料夾（`taskIdentity`），須有 `questions`。寫入一律經 `console.mjs task question ask|answer --dir`；任何失敗放行。
 - 選單（PreToolUse／PostToolUse matcher `AskUserQuestion`）：id `auq-<tool_use_id>-<i>`；題目＝header＋最後一句裁 28 格、全文進 `--source`；選項去尾端 ` (Recommended)`／（建議）／（推薦）裁 24 格，帶標記者為 `--recommend`。已有同題 open（正規化相等、全文包含 ≥6 字的既有題目、既有題目包含 ≥6 字的短題目，或既有來源含全文）不重登，post 改答那一題；沒登記過就補登記成已答。答案取 `tool_response.answers[題目全文]`，label 去建議標記，多選以「、」串起，自由文字照存。選單取消（沒有答案）時題目留在待回答，沒有撤回指令。
+- 寬度上限讀 `task-schema.mjs` 的 `DISPLAY_LIMITS`；登記時把完整題目、選項與建議交給 CLI，CLI 存截短版與 `textFull`／`optionsFull`。PreToolUse 登記後把該選單記進 `${AUTO_HANDOFF_HOME}/ask-panel-menus.json`，PostToolUse 收到回應才移除；沒完成（取消或失敗）的選單題在提醒裡標「選單沒有完成」，記錄一天後清掉。
 - UserPromptSubmit：有 open 題就列最多 5 題與確切的 `question answer` 指令；「（中控台」或 `<` 開頭的自動訊息不提醒。
-- Stop：`stop_hook_active`、本回合已開選單或跑過 `question ask`、或每個問句都與某題 open 題目互相包含（≥6 字，前幾輪已登記後重提）時放行；有一句是新題就擋。偵測只看最後 3 段（純選項段不算數），先剝連結、URL、inline code；以 ?／？ 結尾的句子或「請你選／決定」才算，排除「要繼續嗎」（先於「請你選／決定」判斷）、未對 Hannah 的等待句、下一句「因為…」自答、註明面板上已有的段落。真實紀錄（2026-10-26 兩任總指揮 42 回合）命中 11 次、白擋 1 次；只看最後一段會漏掉問題後面接建議段的真問題。
+- Stop：`stop_hook_active`、本 session 本回合真的有題目寫進面板（本回合 Bash `question ask` 的 tool_result 印出的 id 是面板上的題目，或本回合選單任一題被 PreToolUse 登記／對到既有題；別的 session 的登記不算），或每個問句都與某題 open 題目互相包含（≥6 字，前幾輪已登記後重提）時放行；有一句是新題就擋。失敗或沒有結果的 `question ask` 與沒登記到的選單不算。PostToolUse 收到回應就先清掉選單紀錄，即使當時任務讀不到。偵測只看最後 3 段（純選項段不算數），先剝連結、URL、inline code；以 ?／？ 結尾的句子或「請你選／決定」才算，排除「要繼續嗎」（先於「請你選／決定」判斷）、未對 Hannah 的等待句、下一句「因為…」自答、註明面板上已有的段落。真實紀錄（2026-10-26 兩任總指揮 42 回合）命中 11 次、白擋 1 次；只看最後一段會漏掉問題後面接建議段的真問題。
 - 測試在 `test/ask-panel.test.mjs`（假 registry、consoles.json 與 fork 任務，不碰真的 herdr）。
+
+## Outward check (fork)
+
+- `hooks/outward-check.mjs` 在總指揮 push 或合併 PR 後留下待結案紀錄：設定 `${AUTO_HANDOFF_HOME}/config.json` 的 `outwardCheck.enabled`（`enable|disable|status`，預設關）；條件與 ask-panel 相同（herdr pane、`consoleRoleFor` bound、`taskIdentity`、有 `task-state.json`），任何失敗放行。
+- PostToolUse（matcher `Bash`）：命令含 `git push`（同段有 `--dry-run` 不算）或 `gh pr merge`／`glab mr merge`、且 `tool_response` 不是錯誤時，寫 `<task>/.console/outward/<id>.json`，`id` 為 sha256(session＋tool_use_id) 前 12 位十六進位，內容 `{id,command（前 300 字）,at,session,settled:null}`。
+- `console.mjs task outward list` 列未結案動作；`task outward settle --id <id> (--item|--report|--authorization <id>|--none <理由>)` 先純讀確認引用存在，再只把 `settled` 寫回該動作檔案，不改 `task-state.json`。
+- Stop：除非 `stop_hook_active`，同 session 有最後一則真人訊息（`auto-handoff.mjs` 的 `realPrompt`，背景任務通知等 `promptSource: "system"` 不算，ask-panel 共用）之後（沒有時間就用全部）的未結案動作就擋一次，列出每筆與確切 settle 指令；面板其他寫入不結案。
+- 測試在 `test/outward-check.test.mjs`（假 registry、consoles.json 與 fork 任務，不碰真的 herdr）。
 
 ## Commander actions (fork)
 

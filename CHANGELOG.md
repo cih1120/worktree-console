@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0
+
+- 任務 CLI：題目、選項、下一步、等待與摘要超寬不再退件，面板存截短版、原文存 `*Full`；重問同 id 改寫同一題；`task read` 接 pipe 超過 64KB 不再被截斷。
+- 任務 CLI：`item wait／park／resume`（還原原狀態）、`--blocked-by`、`line close`（預設預覽）、`report ack --settled --preview`；項目有未收回的 run 時 wait／park 回 `RUN_ACTIVE` 拒絕。
+- `question answer --item … --next／--resume／--wait-on`、`--decision`：答案與項目變更同一交易；同答案同變更為 replay，變更不同回 `QUESTION_CLOSED` 拒絕。
+- `task snapshot`（純讀）、`task reconcile --notes`（只列差異）、`task notes-sync --notes`（只寫 `panel-status.md`）；digest 第一段新增 `alerts` 分類。
+- ask-panel：Stop 只認本 session 本回合真的寫進面板的題目；沒完成的選單在提醒標「選單沒有完成」。
+- 離線開關 `console.mjs hannah offline [--no-handoff]／online／status`（預設在線，行為不變）：離線時自動交棒只寫說明、watcher 暫停快取交棒、所有 session 擋選單；離線不是授權。
+- 一鍵接手 `console.mjs takeover --dir [--notes] [--name] [--launch]` 與 `console.mjs identity [--sync]`：綁定、代數鎖、分頁改名、筆記 README、前任只列不關；身分拒絕訊息附三個值。
+- `console.mjs notify`：worker 回報先存進任務收件匣再送現任總指揮，送不到由 watcher 轉交；watcher 排除自己的分頁；已交出 run／report 的 worker 不自動換人。
+- 完成條件 `verifier: git-merged`；`hooks/outward-check.mjs`（預設關）：push／merge 後須 `task outward settle` 才放行 Stop。
+
 ## 1.4.0
 
 - 任務 CLI：`run submit` 的 `--outcome` 只收 `success|partial|failed`，觀察改寫進 `--summary`；葉子項目必須帶 `--next`；同名的未完成項目拒絕重建；`run start --new-item`。

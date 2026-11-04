@@ -47,8 +47,10 @@ export const decisionsInForce = (state) => {
 const dayIn = (state, iso) => new Intl.DateTimeFormat("sv-SE", { timeZone: state.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 function linesSection(state) {
   const rows = lineRows(state);
-  if (!rows.length) return "";
-  return "## 工作線\n\n" + rows.map((row) => `- ${line(row.label)}${row.worktree ? `｜${line(row.worktree)}` : ""}｜${row.done}/${row.total}${row.nextAction ? `｜下一步：${line(row.nextAction)}` : ""}`).join("\n") + "\n\n";
+  const closed = state.lines.filter((entry) => entry.status === "closed").length;
+  if (!rows.length && !closed) return "";
+  return "## 工作線\n\n" + rows.map((row) => `- ${line(row.label)}${row.worktree ? `｜${line(row.worktree)}` : ""}｜${row.done}/${row.total}${row.nextAction ? `｜下一步：${line(row.nextAction)}` : ""}`).join("\n")
+    + (closed ? `${rows.length ? "\n" : ""}另有 ${closed} 條已關閉。` : "") + "\n\n";
 }
 function authorizationsSection(state) {
   if (!state.authorizations.length) return "";
@@ -64,8 +66,8 @@ export function generateTaskViews(root, state, fault = () => {}) {
   const alerts = runAlerts(state);
   const boardPrefix = linesSection(state) + (alerts.length ? "## 執行異常\n\n" + alerts.map((run) => `- ! ${line(run.title)}：${run.status === "interrupted" ? "執行中斷" : "執行狀態未確認"}；下一步：${line(run.nextAction)}`).join("\n") + "\n\n" : "");
   const settings = viewSettings(root, state, errors);
-  const pending = `# ${settings.pendingTitle}\n\n` + state.questions.filter((question) => question.status === "open").map((question) => `- ${line(question.text)}（${line(question.id)}）`
-    + (question.options.length ? `\n  選項：${question.options.map(line).join(" / ")}` : "") + (question.recommendation ? `\n  建議：${line(question.recommendation)}` : "")).join("\n") + "\n";
+  const pending = `# ${settings.pendingTitle}\n\n` + state.questions.filter((question) => question.status === "open").map((question) => `- ${line(question.textFull ?? question.text)}（${line(question.id)}）`
+    + (question.options.length ? `\n  選項：${(question.optionsFull ?? question.options).map(line).join(" / ")}` : "") + (question.recommendation ? `\n  建議：${line(question.recommendation)}` : "")).join("\n") + "\n";
   const { current, supersededCount } = decisionsInForce(state);
   const decisions = `# ${settings.decisionsTitle}\n\n` + current.map((decision) => `- ${line(decision.text)} — ${dayIn(state, decision.decidedAt)}；來源 ${line(decision.sourceRef)}`).join("\n") + "\n"
     + (supersededCount ? `\n另有 ${supersededCount} 項已被取代（正本保留）。\n` : "") + authorizationsSection(state);

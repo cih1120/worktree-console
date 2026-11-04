@@ -53,7 +53,8 @@ All fields below are required unless marked `?`. IDs, text, source references an
 | decisions.text（只出現在生成文件，不進面板） | 60 |
 | questions.options 每項 | 24 |
 
-超長回 `{path,code:"display_width_exceeded",message}`；換行、tab、ANSI／控制字元回 `invalid_display_text`，拒絕而不剝除或截短。CLI 訊息如 `items[2].title：34 格，最多 30 格；請縮短名稱，細節移到證據。`，拒絕不改 state 或 revision。
+上限集中在 `task-schema.mjs` 的 `DISPLAY_LIMITS`，ask-panel 與 CLI 共用。fork 交易的 `questions.text`、`questions.options`、`items.nextAction`（含 `run start` 的 next）、`items.waitingOn`、`reports.summary` 超寬或含換行時不退件：欄位存單行截短版（結尾「…」計入上限），完整原文存在同列的 `textFull`／`optionsFull`／`nextActionFull`／`waitingOnFull`／`summaryFull`；之後欄位被其他指令改寫、截短版不再對得上時，交易自動移除過期的完整原文。`pending-hannah.md` 與 digest 顯示完整原文，面板顯示截短版。名稱類欄位（title、label）與 reduced 狀態仍照下行規則退件。
+其他超長回 `{path,code:"display_width_exceeded",message}`；換行、tab、ANSI／控制字元回 `invalid_display_text`，拒絕而不剝除或截短。CLI 訊息如 `items[2].title：34 格，最多 30 格；請縮短名稱，細節移到證據。`，拒絕不改 state 或 revision。
 `waitingOn?` 僅為等待摘要，不取代 blockedBy／reviewer／問題關聯；`handoffRequest.reason?` 不取代交接身分。done／cancelled 可省略 nextAction，其餘狀態仍必填；有提供時仍受限制。證據、來源、路徑與授權範圍不受這張摘要上限表限制。
 
 
@@ -67,7 +68,7 @@ All fields below are required unless marked `?`. IDs, text, source references an
 | M1 待驗收 | status:review 必須有 `review:{reviewer,requestedAt:DateTime,revisitAt:DateTime,nextAction}`；typed 交易另存 reportId 指向目前交付。取消、重開與完成時移除 review。 |
 | Item dates | `scheduledFor?:Date`, `dueAt?:DateTime`, `revisitAt?:DateTime`. Scheduling/reminders are not questions. |
 | Leaf completion | `completionPolicy:[{criterion, target, evidenceType, verifier}]`, at least one entry; all four values are nonblank strings. A group has no required completionPolicy. Policy is declarative: the validator does not execute verifiers or infer done from exit status. |
-| M1 機械條件 | verifier:sha256 時必須有 evidenceType:file 與 `expectedSha256`（64 位小寫十六進位摘要）；驗證器檢查形狀，完成模組才讀實體證據。 |
+| M1 機械條件 | verifier:sha256 時必須有 evidenceType:file 與 `expectedSha256`（64 位小寫十六進位摘要）；驗證器檢查形狀，完成模組才讀實體證據。verifier:git-merged 時 `target` 為 `<絕對路徑>#<分支>`、`expectedCommit` 為 7–40 位小寫十六進位、可選 `strategy:ancestor\|squash`（預設 ancestor）；完成模組才呼叫 git。 |
 | Question | `id, text, options:string[], recommendation?, status:open\|answered\|withdrawn, answer?, sourceRef?, affectedItemIds:string[]`. Affected items must exist; answered requires a nonblank answer. |
 | Decision | `id, text, decidedAt:DateTime, sourceRef, supersedes:string[], affectedItemIds:string[]`. Superseded decisions and affected items must exist; cannot supersede itself. |
 | Authorization | Same fields as decision, plus explicit `scope` and optional `status:active\|used\|revoked` (absent = active), `expiresAt?`, `closedAt?` (required once used or revoked), `closedReason?`; supersedes references authorizations. An answered question never implies authorization to commit, deploy or mutate a host. |
@@ -111,31 +112,38 @@ node skills/worktree-console/scripts/console.mjs task --dir /path/to/task read
 node skills/worktree-console/scripts/console.mjs task --dir /path/to/task validate
 ```
 
-寫入 envelope 為 `{commandId, expectedRevision, actor:{host,id}, data}`；`--file` 是該 envelope 的 JSON 檔案，不是任意 JSON Patch。輸出 JSON；成功 exit 0、生成／補收異常 exit 2、拒絕／寫入錯誤 exit 1。exit 2 可能已有事實提交，須查看 revision／錯誤，不用新 ID 盲目重送。
+寫入 envelope 為 `{commandId, expectedRevision, actor:{host,id}, data}`；`--file` 是該 envelope 的 JSON 檔案，不是任意 JSON Patch。輸出 JSON；成功 exit 0、生成／補收異常 exit 2、拒絕／寫入錯誤 exit 1。stdout 接 pipe 時先等輸出寫完才結束，超過 64 KiB 的 `read` 不會被截斷。exit 2 可能已有事實提交，須查看 revision／錯誤，不用新 ID 盲目重送。
 
 | 指令 | data |
 |---|---|
 | `item add` | `kind,title,order,nextAction,sourceRef`；leaf 必須有 completionPolicy；可選 waitingOn、id、attemptId、specRevision（預設 1）、parentId、lineId、blockedBy、日期欄位。初始 queued。fork：同一 parent 已有未完成同名項時回 `DUPLICATE_TITLE`（訊息附既有 id），`allowDuplicate:true`（CLI `--allow-duplicate`）才強制新增；CLI 建 leaf 未帶 `--next` 回 `NEXT_REQUIRED`。 |
-| `item update` | `id,changes`；只允許 title、nextAction、waitingOn、sourceRef、lineId（`null` 取消綁定且不再繼承父項的線；需完整 fork 狀態）、scheduledFor、dueAt、revisitAt、blockedBy。`changes.waitingOn:null` 明確刪除等待摘要；省略則保留，儲存 state 仍拒絕 null。完成／取消項先 reopen。 |
+| `item update` | `id,changes`；CLI `--blocked-by <id>`（可重複）設定相依、`--clear-blocked` 清空，循環或不存在的 id 拒絕；只允許 title、nextAction、waitingOn、sourceRef、lineId（`null` 取消綁定且不再繼承父項的線；需完整 fork 狀態）、scheduledFor、dueAt、revisitAt、blockedBy。`changes.waitingOn:null` 明確刪除等待摘要；省略則保留，儲存 state 仍拒絕 null。完成／取消項先 reopen。 |
 | `item move` | `id,order,parentId?`；parentId:null 移至根層；撞同層 order 或非法階層拒絕，不自動重排。 |
 | `item start` | `id,next?,undo?`；leaf 的 queued 改 doing 但不建 run（核心指令）；`next` 是新的 nextAction；開始前的狀態與下一步存在 item.selfStarted。`undo:true` 在 selfStarted 仍屬目前 attempt、狀態仍是 doing 且沒有進行中 run 時還原。拒絕 group、非 queued、有進行中 run；之後 `run start` 接手並清掉 selfStarted，`run abort` 回到 doing。 |
 | `item reopen` | `id,reason,attemptId?`；新 attempt；可帶更大的 specRevision 與新 completionPolicy，變更條件須增加 specRevision。既有舊報告標 history。完整理由保存於 reopened.reason；nextAction 固定為「依重開理由重新執行」。 |
 | `item cancel` | `id,reason`；group 尚有未完成有效子項時拒絕，須明確先取消子項。 |
-| `question answer` | `id,answer,operations?`；operations 為 `{command,data}[]`，只接受上述 item 指令與 decision record，原子提交。 |
+| `question answer` | `id,answer,operations?`；operations 為 `{command,data}[]`，只接受上述 item 指令（含 wait／park／resume）與 decision record，原子提交；任何一項失敗整筆不寫，問題仍 open。有 operations 時問題記 `applied:[{command,id}]`。CLI：`--item <id>` 搭配 `--next <下一步>`、`--resume`（可加 `--next`）或 `--wait-on <誰>`；`--decision <文字>` 另記一筆來源 `question:<id>` 的決策。回答時另記整組 operations 的 `appliedDigest`（sha256）；已回答且答案與 operations（目標與值）都相同的重送回 `replay:true`、不寫入；答案或任何變更不同回 `QUESTION_CLOSED`。 |
 | `decision record` | `text,sourceRef,id?,supersedes?,affectedItemIds?,at?`；decidedAt 預設由交易產生，`at` 可補記過去時間（含時區的有效 ISO，不可未來）；不產生授權。 |
 | `run start` | `itemId|newItem,executor:{host,id},mode,id?,owner?,hostIds?,launch?,label?,next?`；`newItem` 是 item add 的資料（CLI `--new-item`），同一交易新增 leaf 再啟動，被拒時不留下項目；`next` 是 leaf 變 doing 後的 nextAction（預設「等待 run 交付結果」）；先落 `runs/<id>/request.json`。無 launch 時只記錄意圖；有 launch 時 CLI 接著啟動宿主。 |
 | `run submit` | `id,outcome,summary?,evidence:string[],reportId?,review?`；outcome 只收 `success|partial|failed`（其他值 `INVALID_OUTCOME`、不改狀態），觀察寫在 summary（≤22 格，`report submit` 同）；只有原 executor 可提交；先落完整結果 manifest，再提交 report 與完成狀態；同 run 只提交一次，owner 換代不阻擋結果。 |
 | `run abort` | `id,reason`；僅 running／unknown／interrupted 的 run；run 變 aborted，項目若仍 doing 在該 attempt 就回到 run 前的狀態與下一步。 |
 | `rename` | `title`（≤30 格）；reduced 狀態也可用。 |
-| `question ask` | `text,options?,recommendation?,sourceRef?,affectedItemIds?,id?`；status 為 open。 |
+| `question ask` | `text,options?,recommendation?,sourceRef?,affectedItemIds?,id?`；status 為 open。`id` 已是 open 題時改寫同一題（回 `reasked:true`，未帶的 options／affectedItemIds 保留），已回答或撤回回 `QUESTION_CLOSED`，不會多出第二題。 |
 | `authorization record`／`use`／`revoke` | record：`text,sourceRef,scope?(預設 task),expiresAt?,at?,id?`；use／revoke：`id`（revoke 可帶 `reason`）；已 used／revoked 回 `AUTH_CLOSED`，use 已過期回 `AUTH_EXPIRED`。 |
 | `line add` | `label,worktree?,ownerRole?,id?`。 |
+| `line close`／`line reopen` | `id`。CLI 不帶 `--yes` 只預覽（`preview:true`、`blockers`），不寫入；`--yes` 才關。線上還有未完成葉項、未驗收報告或未收回 run 時回 `LINE_OPEN` 並列出每項，不代為驗收或取消。關閉的線記 `status:"closed"`、`closedAt`，看板／digest／面板不列，只計「另有 N 條已關閉」；`line reopen` 移除兩欄。 |
+| `item wait`／`item park`／`item resume` | wait：`id,on,until?,next?`，狀態 waiting、`waitingOn`＝on、下一步預設「等 <on>」；park：`id,reason,until?,next?`，狀態 parked、完整理由存 `parkedReason`、下一步預設「停泊：<理由>」。`until` 須為未來時間，寫進 revisitAt。第一次暫停時把原狀態與下一步存進 `paused`（同 attempt 再暫停不覆寫）；resume：`id,next?` 還原原狀態與下一步並清掉等待欄位，`--until` 設的 revisitAt 一併移除。只限小項；完成／取消回 `ITEM_FINISHED`、待驗收回 `ITEM_REVIEW`、不是等待或停泊回 `NOT_PAUSED`。相依完成不會自動 resume。 |
 | `report accept` | `id,by`；指定驗收者接受目前 review 報告，完成 leaf 並傳播父項。 |
 | `report reject` | `id,by,reason`；指定驗收者拒絕目前交付，項目 blocked。完整理由保存於 acceptance.reason；nextAction 固定為「依拒絕理由修正交付」。 |
-| `report ack` | `id`；只標已讀，包含歷史報告，不變更完成狀態。fork 的 `--settled`（不帶 id）一次標完所有已驗收、已拒絕或歷史報告。 |
+| `report ack` | `id`；只標已讀，包含歷史報告，不變更完成狀態。fork 的 `--settled`（不帶 id）一次標完所有已驗收、已拒絕或歷史報告；加 `--preview` 只列 `wouldAck`、不寫入。年齡本身不算可標。 |
+| `outward list` | 不需 envelope；列出 `.console/outward/` 尚未結案的外部動作（`actions:[{id,command,at,session,settled}]`）。 |
+| `outward settle` | `--id <12 位 id>` 加 `--item <id>`／`--report <id>`／`--authorization <id>`／`--none <理由>` 其中一個；先純讀確認引用的 id 存在，再只把 `settled:{at,ref,reason?}` 寫回該動作自己的檔案，不改 task-state.json。 |
+| `snapshot` | 純讀取正本，不取鎖、不補收、不生成檔案；預設印 taskId、revision、generatedAt 與摘要。`--header` 只印首行，`--json` 回傳 taskId、revision、updatedAt、state。 |
+| `reconcile --notes <資料夾>` | 唯讀對帳待補收結果、遺失證據、未登記回報、筆記已收但面板待驗收及 README 總指揮登記；`--json` 列出 findings，差異不影響成功結束碼，不代為驗收、核對或授權。 |
+| `notes-sync --notes <資料夾>` | 只原子更新筆記資料夾的 panel-status.md，包含同 revision 摘要、待回答全文與對帳差異；內容相同不重寫，拒絕覆寫沒有 GENERATED 首行的手寫檔案。筆記資料夾須在任務正本資料夾外。 |
 
 Fork 每次提交後，項目已完成或取消、或同項目已有較新目前報告時，仍待驗收的舊報告轉為歷史。fork 狀態（有 runs）的 digest reports 段與 ★ 只算目前 attempt 仍待驗收的報告，其餘未核對的併成一行 `+N history`；reduced 狀態的 ★ 維持核心規則。runner 結果補收（durable 或 `submission.json`）接受舊的 `failure`（記成 failed）與自由格式驗收者。
-| `digest` | 與 `task read` 一樣先對帳（取鎖、可能提交待收的 run 結果），旗標 `--dir`、`--section <lines\|doing\|review\|blocked\|waiting\|queued\|parked\|runs\|reports\|questions\|authorizations\|due>`；第一行 `open leaves: N`（非 done／cancelled 的 leaf 數），超過行數預算的群組印剩餘數與 `--section` 指令。reduced 狀態沒有資料的區段不印。 |
+| `digest` | 與 `task read` 一樣先對帳（取鎖、可能提交待收的 run 結果），旗標 `--dir`、`--section <alerts\|lines\|doing\|review\|blocked\|waiting\|queued\|parked\|runs\|reports\|questions\|authorizations>`（`due` 是 alerts 的舊名）；第一行 `open leaves: N`（非 done／cancelled 的 leaf 數），超過行數預算的群組印剩餘數與 `--section` 指令。reduced 狀態沒有資料的區段不印。第一段 `alerts` 逐列標分類：`[要處理]` 中斷或未確認的 run、`[要核對]` 未確認的交棒 claim、`[可恢復]` 相依都完成的等待／受阻／停泊項、`[到期]`／`[到期·合法等待]` 過了 dueAt／revisitAt（提醒核對，不是關閉理由）、`[離線]` Hannah 離線或不交接。 |
 | `read`／`validate` | 不需 envelope；在鎖內補收本機 durable run 結果、讀取／驗證並重試事件鏡像與生成；read 回同 revision 的 state。 |
 
 `run abort` 不會停止已啟動的 runner，也不檢查是誰在中止。CLI exit code 2 表示「已提交、但某個視圖寫失敗」，不要重送該指令（重送會多出一筆重複紀錄）；用 `read` 重試生成。`run submit` flags 只有在 run 的 executor 是 CLI 預設（local:task-cli）時才可省略 `--executor`。
@@ -144,7 +152,7 @@ Run 狀態：`running`、`unknown`、`interrupted` 仍可交付或中止（非�
 
 ### 完成規則
 
-`outcome:"success"` 不等於完成。M1 支援的機械 verifier 為 `sha256`：policy 須有 `evidenceType:"file"`、任務內 target 與 `expectedSha256`（64 位小寫十六進位）；report.evidence 須列 target，程式讀取實體檔案比對摘要。全部機械條件符合才自動 accepted／done；不符合 blocked，完整條件保存於 report.unmetCriteria，nextAction 固定為「補足報告中的完成條件」，不截短條件。
+`outcome:"success"` 不等於完成。M1 支援的機械 verifier 為 `sha256` 與 `git-merged`：sha256 policy 須有 `evidenceType:"file"`、任務內 target 與 `expectedSha256`（64 位小寫十六進位）；report.evidence 須列 target，程式讀取實體檔案比對摘要。git-merged policy 的 `target` 是 `<絕對路徑>#<分支>`、`expectedCommit` 是 7–40 位小寫十六進位、可選 `strategy`（預設 `ancestor`）：ancestor 以 `git merge-base --is-ancestor` 判定；squash 須在 report.evidence 列 `git:<squash commit>`，該 commit 是分支祖先，且 `git diff <expectedCommit 與 squash^ 的 merge-base> <expectedCommit>` 與 `git show <squash>` 的 `git patch-id --stable` 相同。git 失敗（repo 不存在、分支不存在、commit 不可解析）一律算未滿足，不會拋出交易外。全部機械條件符合才自動 accepted／done；不符合 blocked，完整條件保存於 report.unmetCriteria，nextAction 固定為「補足報告中的完成條件」，不截短條件。
 
 其他 verifier 視為人類／語意驗收。提交須帶 `review:{reviewer,revisitAt,nextAction}`，revisitAt 為未來含時區時間；requestedAt 由交易產生。item.review 保存以上欄位及 reportId，item.nextAction／revisitAt 同步；accept／reject 只接受該指定驗收者。accept 前重驗混合條件的機械證據，檔案被改動不得完成。ack 或 runner 自述不代替驗收。
 
