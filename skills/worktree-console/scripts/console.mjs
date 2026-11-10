@@ -200,6 +200,7 @@ const { values, positionals } = parseArgs({
     out: { type: "string" },
     notes: { type: "string" },
     launch: { type: "boolean", default: false },
+    locate: { type: "boolean", default: false },
     sync: { type: "boolean", default: false },
     target: { type: "string" },
     nickname: { type: "string" },
