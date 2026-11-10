@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.0
+
+- `console.mjs notify`：收件人改成「現任總指揮」——只從跑中控台的已登記分頁裡選，多個時以最新一次 takeover 為準；綁了任務的 worker、寄件人自己的分頁、前任都不再被當成總指揮（前任登記保留不刪）。範圍拒絕「不在本任務內」時說明怎麼修綁定、繞過要先問 Hannah。
+- 送訊前檢查快取：`console.mjs send` 與 `notify` 先看對方最後一次回覆時間（`CLAUDE_CACHE_IDLE_MINUTES`，預設 55 分，與收件端的快取保護相同），超過就不送：send 回非零並要總指揮改開新 session、brief 帶這則訊息；notify 留在收件匣由 watcher 轉交並說明原因。讀不到紀錄時照舊送。
+- notify 分三段狀態：herdr 收下只算「已送進」，要在對方對話紀錄看到這句（或排隊中）才算「已送達」；同 `--id` 重跑會補確認、不重送。
+- watcher 的收件匣先印出、再標已送達；印到一半當掉的訊息下次重印，不會消失。對方已收下的「已送進」訊息直接結案、不重印。
+- watcher 逾時時，綁定的任務若沒有進行中的 run、待驗收的回報、收件匣訊息，也沒有在動的 session，改印 `[watch] idle-stop` 並不再重掛；只靠安靜時間不會停。
+- 續命不再叫醒已交出 run／report（之後沒再動）或已交接的 session；Hannah 離線時連第一次續命也不送。一般完成的 session 照舊續命。
+- takeover 收據新增「面板」一列（最近有面板輪詢才算 ok），Claude 名稱以本 session 的紀錄判定，最後一行加 `status=complete|incomplete|failed`；`takeover --locate` 列出 home 指向目前目錄的任務筆記候選（只列不選）。
+- `task question ask` 與選單：題目或選項回指對話（上面、上一則、表格、第 N 題、見 report）或箭頭後沒內容時提醒（照樣登記，不拒收）。
+- `console.mjs task --help` 不必綁任務就能看指令表；交易鎖被確認存活的程序持有時自動重試 3 次，其他鎖定照舊立即失敗。
+
 ## 1.5.1
 
 - 專注面板：大任務建看板資料改成線性時間（時間線只掃一遍、項目／報告／工作線改用索引），報工任務（745 項、5694 事件）從 171 秒降到約 0.2 秒，`console.mjs focus` 不再超過 mod 的 60 秒上限；看板資料不再附原始時間線，Focus 輸出從 3.3 MB 降到約 0.5 MB。
