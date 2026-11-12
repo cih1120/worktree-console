@@ -220,6 +220,9 @@ const { values, positionals } = parseArgs({
     columns: { type: "string" },
     apply: { type: "boolean", default: false },
     gen: { type: "string" },
+    own: { type: "boolean", default: false },
+    restore: { type: "string" },
+    approve: { type: "boolean", default: false },
   },
 });
 
@@ -1538,6 +1541,7 @@ const commands = {
   "task-unbind": taskHomeCommand,
   "task-archive": taskHomeCommand,
   "task-gc": taskHomeCommand,
+  "task-clean": async () => exitFlushed((await import("./task-clean-cli.mjs")).taskCleanCommand(values)),
   "task-ack": taskAck,
   "task-todos": taskTodos,
   "commander-ping": commanderCommand,
@@ -1577,7 +1581,7 @@ const commands = {
   nickname,
   prune,
 };
-const OFFLINE = new Set(["board", "task-todos", "task-new", "task-bind", "task-unbind", "task-archive", "task-gc", "task-ack", "report", "distilled", "herdr-report", "focus", "prompt", "prune", "commander-open", "takeover", "identity"]);
+const OFFLINE = new Set(["board", "task-todos", "task-new", "task-bind", "task-unbind", "task-archive", "task-gc", "task-clean", "task-ack", "report", "distilled", "herdr-report", "focus", "prompt", "prune", "commander-open", "takeover", "identity"]);
 if (!commands[command]) fail(`未知指令：${command ?? "（未指定）"}\n用法：console.mjs <${Object.keys(commands).join("|")}> ...`);
 if (!OFFLINE.has(command)) manager();
 await commands[command]();
