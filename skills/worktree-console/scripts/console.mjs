@@ -223,6 +223,8 @@ const { values, positionals } = parseArgs({
     own: { type: "boolean", default: false },
     restore: { type: "string" },
     approve: { type: "boolean", default: false },
+    text: { type: "string" },
+    id: { type: "string" },
   },
 });
 
@@ -471,7 +473,7 @@ async function focus() {
 
 async function commanderCommand() {
   const kind = command.slice("commander-".length);
-  const result = await commanderAction(manager(), kind, { pin: positionals[0] === "on" ? true : positionals[0] === "off" ? false : undefined, deliver });
+  const result = await commanderAction(manager(), kind, { pin: positionals[0] === "on" ? true : positionals[0] === "off" ? false : undefined, say: values.text, questionId: values.id, deliver });
   console.log(JSON.stringify(result));
   if (!result.ok) process.exitCode = 1;
 }
@@ -1548,6 +1550,8 @@ const commands = {
   "commander-pin": commanderCommand,
   "commander-handoff": commanderCommand,
   "commander-status": commanderCommand,
+  "commander-say": commanderCommand,
+  "commander-recommend": commanderCommand,
   board,
   todo,
   "after-send": afterSend,
