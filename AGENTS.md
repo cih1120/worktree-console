@@ -68,19 +68,19 @@ are English.
 ## Presence (fork)
 
 - `presence.mjs` 共用 `${WORKTREE_CONSOLE_HOME:-~/.config/worktree-console}/presence.json`；離線只由明確 `hannah online` 清除，該指令也清除不交接。檔案遺失或損壞視為在線。
-- 離線或不交接時，自動交棒仍寫說明但不開接班對話；watcher 保留續命、暫停快取交棒，手動交棒照常。離線對所有 session 拒絕 AskUserQuestion，不登記選單；一般訊息先提醒本人執行 `hannah online`，自動訊息維持離線。
+- 離線或不交接時，自動交棒仍寫說明但不開接班對話；watcher 暫停快取交棒（不交接時保留續命，離線時連第一次續命也不送），手動交棒照常。離線對所有 session 拒絕 AskUserQuestion，不登記選單；一般訊息先提醒本人執行 `hannah online`，自動訊息維持離線。
 - 離線不是授權：推送、部署、合併、改設定仍等 Hannah 明確點頭。測試在 `test/presence.test.mjs` 與三個讀取入口原有測試檔。
 
 ## Takeover (fork)
 
 - `console.mjs takeover --dir <任務> [--notes] [--name] [--launch]`（`takeover.mjs`）逐步印收據、最後一行 `takeover-receipt`，可重跑：同 session＋pane 沿用代數（換 `--name` 只改名）；代數在任務交易鎖（Markdown 任務用同一種檔案鎖 `.console/takeover.lock`，`task-store.mjs` 的 `holdFile`：擁有者程序確定不在才回收，回收在該 inode 專屬仲裁下重驗身分）內取 max(分頁、筆記 README、`.console/takeovers.json`)+1；寫筆記 README 也在同一把鎖內，鎖內重讀收據與 README，已有較新代數就拒寫（沿用舊收據重跑的前任也一樣）。只改沒有其他 pane 的本分頁；前任分頁只列出，絕不關閉。
-- 綁定比對任務與 session id；「身分核對」要求登記檔、herdr agent session、本 session 三者一致，herdr 落後時送 `pane report-agent-session`（pane id 在前），仍不一致就失敗並印三個值，筆記 README 第 1、2 行只在核對通過後改（只改固定格式）。`--launch` 不寫收據、不改分頁與筆記，交給被啟動的 session 自己的 takeover。`console.mjs identity [--sync]` 單獨核對／修復；`checkMutation` 與總指揮動作的身分拒絕訊息附三個值。
+- 綁定比對任務與 session id；「身分核對」要求登記檔、herdr agent session、本 session 三者一致，herdr 落後時送 `pane report-agent-session`（pane id 在前），仍不一致就失敗並印三個值，筆記 README 第 1、2 行只在核對通過後改（只改固定格式）。`--launch` 不寫收據、不改分頁與筆記，交給被啟動的 session 自己的 takeover。收據有「面板」一列（focus 輪詢新鮮才 ok），最後一行加 `status=complete|incomplete|failed`，結束碼不變；Claude 名稱以本 session transcript 最後一筆 custom-title 判定。`takeover --locate` 只列 README `home:` 指向 cwd 的筆記候選（registry 任務與 receipts 推得的筆記資料夾）。`console.mjs identity [--sync]` 單獨核對／修復；`checkMutation` 與總指揮動作的身分拒絕訊息附三個值。
 - 測試在 `test/takeover.test.mjs`（fake herdr 的 `pane report-agent-session`，`FAKE_HERDR_STALE_SESSION` 模擬 herdr 不跟上）。
 
 ## Worker inbox (fork)
 
-- `console.mjs notify --dir <任務> --line <線> --text <訊息> [--report <路徑>] [--id]`（`task-inbox.mjs`）先把回報寫進 `<任務>/.console/inbox/<id>.json`，再找現任總指揮投遞：registry 裡指向本任務、同 herdr scope、session 有值，且 pane 存活、live agent session 等於登記值的唯一一筆；不收呼叫者給的 pane。送不到（選單中、session 已換、多個總指揮）留 pending 與原因，結束碼仍 0。id 預設每次新產生；只有明給 `--id`（限 `[A-Za-z0-9_-]`）才把重送當同一則、不再送。送出與改寫訊息檔前先取得 `<id>.sending` 認領（與任務交易鎖同一個 `holdFile`），notify 與 watcher 只有持有者能送或標 delivered，只釋放自己的認領；認領只在持有程序確定不在時接手，不依逾時；送進 herdr 限 20 秒。
-- watcher 每輪先把綁定任務（經 `taskIdentity`）的 pending 訊息以 `[收件匣]` 印給總指揮、標 delivered 並結束；變化與未回答清單排除自己的分頁（paneKey 或 handle）；沒綁任務時自己的分頁本來就藏起來，綁定任務時才靠這個排除（`test/commander-scope.test.mjs` 以綁定總指揮在 main checkout 變異常重現）。
+- `console.mjs notify --dir <任務> --line <線> --text <訊息> [--report <路徑>] [--id]`（`task-inbox.mjs`）先把回報寫進 `<任務>/.console/inbox/<id>.json`，再找現任總指揮投遞：registry 裡指向本任務、同 herdr scope、session 有值、pane 存活且 live agent session 等於登記值的成員（不含寄件人自己的 pane；worker 與前任也是成員，登記不刪）中，`.console/takeovers.json` 代數最高的那一筆（其後若有別的中控台再綁定則不採用）；沒有 takeover 時，唯一登記在 consoles.json 的成員（都沒登記就要求成員唯一）。不收呼叫者給的 pane。送前以 `cache-idle.mjs` 比對對方最後回覆時間（`CLAUDE_CACHE_IDLE_MINUTES`，預設 55，與 claude-personal cache-guard 相同；讀不到不擋），冷了不送、留 pending（`cold:<分>`）。herdr 接受後寫 `submitted`，對方 transcript 出現這句（user 或 queue-operation enqueue）才標 delivered（等 `NOTIFY_ACK_MS`，預設 8 秒）；同 `--id` 重跑只補確認、不重送。送不到（選單中、session 已換、多個總指揮）留 pending 與原因，結束碼仍 0。id 預設每次新產生；只有明給 `--id`（限 `[A-Za-z0-9_-]`）才把重送當同一則、不再送。送出與改寫訊息檔前先取得 `<id>.sending` 認領（與任務交易鎖同一個 `holdFile`），notify 與 watcher 只有持有者能送或標 delivered，只釋放自己的認領；認領只在持有程序確定不在時接手，不依逾時；送進 herdr 限 20 秒。
+- watcher 每輪先以 `claimInbox` 認領綁定任務（經 `taskIdentity`）的 pending 訊息（`submitted` 且總指揮 transcript 已收下的直接結案），以 `[收件匣]` 印出、flush stdout 後才 `ackInbox` 標 delivered 並結束；印前死掉時認領由下一個程序接手、訊息仍 pending；變化與未回答清單排除自己的分頁（paneKey 或 handle）；沒綁任務時自己的分頁本來就藏起來，綁定任務時才靠這個排除（`test/commander-scope.test.mjs` 以綁定總指揮在 main checkout 變異常重現）。
 - auto-handoff：自動觸發（門檻或快取）時，本 session 已有成功的 `task run submit`／`report submit`（tool_result 非錯誤且含 `"revision"`）且之後沒有 Edit／Write／MultiEdit／NotebookEdit 也沒有真人訊息，就不換人、只提示（同一次交出只提示一次）；綁定任務的總指揮不適用，手動交棒照常。`waitForBackground` 開啟時交棒說明附「交棒時仍在跑的背景工作」。測試在 `test/task-inbox.test.mjs`、`test/auto-handoff-background.test.mjs`。
 
 ## Ask panel (fork)
@@ -90,7 +90,8 @@ are English.
 - 寬度上限讀 `task-schema.mjs` 的 `DISPLAY_LIMITS`；登記時把完整題目、選項與建議交給 CLI，CLI 存截短版與 `textFull`／`optionsFull`。PreToolUse 登記後把該選單記進 `${AUTO_HANDOFF_HOME}/ask-panel-menus.json`，PostToolUse 收到回應才移除；沒完成（取消或失敗）的選單題在提醒裡標「選單沒有完成」，記錄一天後清掉。
 - UserPromptSubmit：有 open 題就列最多 5 題與確切的 `question answer` 指令；「（中控台」或 `<` 開頭的自動訊息不提醒。
 - Stop：`stop_hook_active`、本 session 本回合真的有題目寫進面板（本回合 Bash `question ask` 的 tool_result 印出的 id 是面板上的題目，或本回合選單任一題被 PreToolUse 登記／對到既有題；別的 session 的登記不算），或每個問句都與某題 open 題目互相包含（≥6 字，前幾輪已登記後重提）時放行；有一句是新題就擋。失敗或沒有結果的 `question ask` 與沒登記到的選單不算。PostToolUse 收到回應就先清掉選單紀錄，即使當時任務讀不到。偵測只看最後 3 段（純選項段不算數），先剝連結、URL、inline code；以 ?／？ 結尾的句子或「請你選／決定」才算，排除「要繼續嗎」（先於「請你選／決定」判斷）、未對 Hannah 的等待句、下一句「因為…」自答、註明面板上已有的段落。真實紀錄（2026-10-26 兩任總指揮 42 回合）命中 11 次、白擋 1 次；只看最後一段會漏掉問題後面接建議段的真問題。
-- 測試在 `test/ask-panel.test.mjs`（假 registry、consoles.json 與 fork 任務，不碰真的 herdr）。
+- 用字提醒（`question-wording.mjs`，只警告不拒收）：題目或選項含「上面／上一則／上述／表格／第 N 題／見 report」等回指，或以箭頭結尾沒有內容時，`task question ask` 照樣登記並在 stderr 印「提醒（照樣登記）」，選單在 PostToolUse 以 additionalContext 提醒下一題；不把 ASCII 代號當術語、不要求 `--gloss`、不計數。
+- 測試在 `test/ask-panel.test.mjs`（假 registry、consoles.json 與 fork 任務，不碰真的 herdr）與 `test/question-wording.test.mjs`。
 
 ## Outward check (fork)
 
@@ -121,6 +122,11 @@ are English.
 - 保留使用者所有檔案；不刪除任務、工作線、報告或其他使用者資料，只清除本次寫入建立的暫存檔。
 - 有任務的 `board` 用 `task-view.mjs`：首屏顯示任務、worker 數（看板一小時以上沒改時註明幾時前改）、前三項待決定，再來是 ★ 未核對數與未歸線報告（可直接 task-ack）。依等你、等待授權、卡住、異常、工作中、閒置、未連、不明、完成／已交接排序；卡點寫明等 Hannah（`Hannah（`、`Hannah 試用／決定…`、`等 Hannah`、`pending-hannah`）才歸等你，只提到她的歸卡住。session 先依 receipt 歸線，再以 worktree 實體路徑備援；console 自己不成卡片，本視窗顯示它所在的列名，否則「總指揮」。時間是距狀態變化。每次只用已載入事實（handle、alive、狀態、報告雜湊；不額外跑 git）刷新 `.console/live-state.json`（正本任務沒有機械事實、不寫），無任務維持上游輸出。
 - 專注側欄在 `focus.taskBoard` 存在時只有「工作線」（t）與「待辦」（g）兩分頁（decisions 10-07：待決／全部／封存／閒置分頁移除），分頁列是牆面樣式：選中分頁以 │ 與 ⋄ 圍住、下緣 ┘ └ 開口，未選分頁保留同寬空格不跳動；熱鍵掛在隱藏按鈕上，標籤不畫 `t:`。開面板預設顯示工作線；卡片只讀、完成分區收合，沿用文字看板順序與共用主題。工作線的待決是 `╭ ⋄ 待決 · N` 框、區段標題是「⋄ 字樣 ╌╌╌」；數字粗、標籤淡（待決 · N、n/m 項、已完成 N 項、時間線 · N、還有 N 項）。項目樹整棵放在最急成員的狀態分區（待回答＞受阻＞待驗收＞進行＞待辦／停泊），子項以累積的 ├─／╰─ 跟在父項下、各自保留狀態符號，群組顯示整棵樹的最急狀態。待辦分頁照 round15-todo-spec §2–§4：摘要列、樹（完成子項收起只留 ✶、超過四項留需要處理的再補到三項並列「還有 N 項」）、「已完成 N 項」與「時間線 · N」（預設展開、最近 20 筆）；不加動畫。`console.mjs focus` 僅在已綁定且任務資料夾可讀時攜帶 JSON-safe `taskBoard`，與 `board` 共用模型建構及 live-state 新鮮度；無任務維持原分頁。動畫可見性與首要身分沿用上方「Theme and status icon (fork)」規則，切走、關閉或停用專注模式時停止。
+
+## Task CLI help and lock (fork)
+
+- `console.mjs task --help`（或 `task help`、任一 `task …` 帶 `-h`）在找任務之前印 `task-help.mjs` 的指令表，未綁定也可用。
+- 交易鎖只在持有者確認存活（「另一個交易仍在執行」）時重試，共 3 次、間隔 `TASK_LOCK_RETRY_MS`（預設 500ms）；身分不明、回收競爭等其他 LOCKED 立即失敗。重試不改 commandId 與 revision 檢查。測試在 `test/task-help-lock.test.mjs`。
 
 ## Task home (fork)
 

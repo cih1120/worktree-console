@@ -63,6 +63,7 @@ import { commanderAction } from "./commander-actions.mjs";
 import { readTaskTodos, renderTodos } from "./task-todos.mjs";
 import { beginSourceHandoff, recordTaskPane, markTaskHandoffUnknown, inspectTaskHandoff, handoffPayloadHash, confirmTaskHandoff, closeTaskSource } from "./task-handoff.mjs";
 import { readTask } from "./task-store.mjs";
+import { coldMinutes } from "./cache-idle.mjs";
 import { dispatchBlock, enterHandoff, flagKeptNotice, flagPath, releaseFlag } from "../../../hooks/handoff-dispatch.mjs";
 
 function requireMutation(target, expected = null) {
@@ -100,6 +101,10 @@ if (command === "notify") {
 }
 if (command === "task-upgrade") process.exit((await import("./task-upgrade.mjs")).taskUpgradeMain(rest));
 if (["task", "task-mode", "task-new", "task-bind", "task-todos"].includes(command)) {
+  if (command === "task" && (rest[0] === "help" || rest.includes("--help") || rest.includes("-h"))) {
+    console.log((await import("./task-help.mjs")).TASK_HELP);
+    await exitFlushed(0);
+  }
   const { coreTaskMain, parseCoreTaskArgs } = await import("./task-core-cli.mjs");
   const { readTaskMode } = await import("./task-core-home.mjs");
   const mode = readTaskMode();
@@ -137,6 +142,10 @@ if (["task", "task-mode", "task-new", "task-bind", "task-todos"].includes(comman
     const { FORK_FLAG_OPTIONS, needsUpgrade, upgradeMessage } = await import("./task-fork-commands.mjs");
     try { parsed = parseCoreTaskArgs(rest, FORK_FLAG_OPTIONS); }
     catch { await exitFlushed(await coreTaskMain(command, rest)); }
+    if (command === "task" && parsed.positionals.join(" ") === "question ask") {
+      const { wordingWarnings } = await import("./question-wording.mjs");
+      for (const warning of wordingWarnings({ text: parsed.values.text, options: parsed.values.option ?? [] })) console.error(`提醒（照樣登記）：${warning}`);
+    }
     // A Herdr pane acts only on its own binding; the global selection belongs to whichever pane chose last.
     if (process.env.HERDR_PANE_ID && !parsed.values.dir) {
       if (!scope.task) {
@@ -199,6 +208,7 @@ const { values, positionals } = parseArgs({
     out: { type: "string" },
     notes: { type: "string" },
     launch: { type: "boolean", default: false },
+    locate: { type: "boolean", default: false },
     sync: { type: "boolean", default: false },
     target: { type: "string" },
     nickname: { type: "string" },
@@ -921,7 +931,16 @@ async function send() {
   const handle = values.terminal;
   const text = positionals.join(" ");
   if (!handle || !text.trim()) fail("用法：console.mjs send --terminal <handle> --tag <代號> -- <文字>");
-  return sendText(handle, values.tag ?? handle, text);
+  const tag = values.tag ?? handle;
+  // The recipient's cache guard would refuse it on its own screen, where the sender never looks.
+  requireMutation({ handle });
+  const m = manager();
+  const cold = coldMinutes((m.sessionOf ? m.sessionOf(handle) : m.agentOf?.(handle)?.sessionId) ?? null);
+  if (cold != null) {
+    console.log(`[${tag}] 未送出：對方已閒置 ${cold} 分鐘，快取多半過期（送了會被擋下或整段重讀）。改開新 session 接手（handoff），brief 帶上這則訊息：${text}`);
+    process.exit(1);
+  }
+  return sendText(handle, tag, text);
 }
 
 const IDLE_STATES = new Set(["done", "idle"]);
@@ -1512,7 +1531,7 @@ async function commanderOpenCommand() {
 
 const commands = {
   "commander-open": commanderOpenCommand,
-  takeover: async () => process.exit(await (await import("./takeover.mjs")).takeover(values)),
+  takeover: async () => exitFlushed(await (await import("./takeover.mjs")).takeover(values)),
   identity: async () => process.exit((await import("./takeover.mjs")).identityCommand({ sync: values.sync })),
   "task-new": taskHomeCommand,
   "task-bind": taskHomeCommand,

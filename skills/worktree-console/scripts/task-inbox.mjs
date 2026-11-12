@@ -5,6 +5,8 @@ import { herdr } from "../../../hooks/auto-handoff.mjs";
 import { scopePaths, taskIdentity } from "./commander-scope.mjs";
 import { taskFolderReason } from "./task-home.mjs";
 import { holdFile } from "./task-store.mjs";
+import { isConsole } from "./lib.mjs";
+import { coldMinutes, received } from "./cache-idle.mjs";
 
 // A worker's report is written into the task before anyone tries to deliver it, so a stale pane id,
 // a commander stuck in a menu or a handoff in progress can delay it but never lose it.
@@ -43,23 +45,51 @@ function markDelivered(task, id, delivered) {
   return true;
 }
 
-/** The watcher's turn: every pending message nobody else is sending is marked delivered and returned for printing. */
-export function handOverInbox(task) {
-  const handed = [];
+/**
+ * The watcher's turn: every pending message nobody else is sending comes back with its claim held. A submitted one the
+ * commander's transcript already shows is closed here instead. Nothing is marked delivered until `ackInbox`, which the
+ * watcher calls only after printing; a watcher that dies first leaves its claims to be taken over and the messages pending.
+ */
+export function claimInbox(task, { env = process.env } = {}) {
+  const claimed = [];
   for (const { id } of pendingInbox(task)) {
     const release = claimMessage(task, id);
     if (!release) continue;
-    try {
-      const message = readMessage(path.join(inboxDir(task), `${id}.json`));
-      if (markDelivered(task, id, { via: "watcher" })) handed.push(message);
-    } finally { release(); }
+    const message = readMessage(path.join(inboxDir(task), `${id}.json`));
+    if (message && !message.delivered && !(message.submitted && received(message.submitted.session, messageText(message), env))) { claimed.push({ message, release }); continue; }
+    try { if (message?.submitted) markDelivered(task, id, { pane: message.submitted.pane, via: "prompt" }); }
+    finally { release(); }
   }
-  return handed;
+  return claimed;
+}
+export function ackInbox(task, claimed) {
+  for (const { message, release } of claimed) {
+    try { markDelivered(task, message.id, { via: "watcher" }); } finally { release(); }
+  }
 }
 
 export const messageText = (message) => `[${message.line}] ${message.text}${message.report ? `（回報：${message.report}）` : ""}`;
 
-/** The pane of this task's commander right now: a registry entry for the task whose pane is alive with the very session it registered. */
+// The live member that took over last: `.console/takeovers.json` names each generation's pane and session. It stands only
+// if no other live console bound the task after that takeover (a manual task-bind leaves no receipt).
+function newestTakeover(task, live) {
+  let receipts = [];
+  try { receipts = JSON.parse(fs.readFileSync(path.join(task, ".console", "takeovers.json"), "utf8")); } catch {}
+  if (!Array.isArray(receipts)) return null;
+  const mine = (entry) => receipts.filter((r) => r?.pane === entry.handle && r.session === entry.session_id && Number.isSafeInteger(r.gen));
+  const gens = live.map((entry) => Math.max(0, ...mine(entry).map((r) => r.gen)));
+  const top = Math.max(0, ...gens);
+  if (top === 0 || gens.filter((gen) => gen === top).length !== 1) return null;
+  const winner = live[gens.indexOf(top)];
+  const since = Date.parse(mine(winner).find((r) => r.gen === top).at) / 1000;
+  return live.some((entry) => entry !== winner && isConsole(entry.handle) && Number(entry.at) > since) ? null : winner;
+}
+
+/**
+ * The pane of this task's commander right now. Every live registry entry for the task is a member (workers bind too,
+ * predecessors keep theirs). The newest takeover among them is the commander, even before its own watcher registers
+ * it as a console; without one, the only member running the console. The sender's own pane is never the recipient.
+ */
 export function currentCommanderPane(task, env = process.env) {
   const registry = scopePaths(env).registry;
   let names = [];
@@ -67,6 +97,7 @@ export function currentCommanderPane(task, env = process.env) {
   const root = real(task);
   const entries = names.map((name) => readMessage(path.join(registry, name))).filter((entry) => entry && typeof entry.task === "string" && entry.session_id
     && entry.scope?.socket_path === env.HERDR_SOCKET_PATH && (entry.scope?.session ?? "") === (env.HERDR_SESSION ?? "")
+    && entry.handle !== env.HERDR_PANE_ID
     && (real(entry.task) === root || real(taskIdentity(entry.task, env)) === root));
   if (!entries.length) return { reason: "這個任務沒有登記中的總指揮" };
   const snapshot = herdr(["api", "snapshot"]);
@@ -75,8 +106,22 @@ export function currentCommanderPane(task, env = process.env) {
   const live = entries.filter((entry) => panes.some((pane) => pane.pane_id === entry.handle)
     && agents.some((agent) => agent.pane_id === entry.handle && agent.agent_session?.value === entry.session_id));
   if (!live.length) return { reason: "登記的總指揮分頁已關閉或 session 已更換" };
-  if (live.length > 1) return { reason: `這個任務有 ${live.length} 個總指揮分頁，無法判斷送給誰` };
-  return { pane: live[0].handle };
+  const consoles = live.filter((entry) => isConsole(entry.handle));
+  const candidates = consoles.length ? consoles : live;
+  const chosen = newestTakeover(root, live) ?? (candidates.length === 1 ? candidates[0] : null);
+  if (!chosen) return { reason: `這個任務有 ${candidates.length} 個總指揮分頁，無法判斷送給誰` };
+  return { pane: chosen.handle, session: chosen.session_id };
+}
+
+const ACK_STEP_MS = 250;
+function awaitReceipt(session, text, env) {
+  const wait = Number(env.NOTIFY_ACK_MS);
+  const deadline = Date.now() + (Number.isFinite(wait) && wait >= 0 ? wait : 8000);
+  for (;;) {
+    if (received(session, text, env)) return true;
+    if (Date.now() >= deadline) return false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ACK_STEP_MS);
+  }
 }
 
 /** `console.mjs notify`: store first, then deliver once; only an explicit `--id` makes a resend the same message. */
@@ -101,11 +146,30 @@ export function notify({ dir, line, text, report, id }, env = process.env) {
       message ??= { id: messageId, line, text, report: report ?? null, from: { pane: env.HERDR_PANE_ID ?? null, session: env.CLAUDE_CODE_SESSION_ID ?? null }, createdAt: new Date().toISOString(), delivered: null, attempts: [] };
       writeAtomic(file, message);
     } catch (error) { console.log(`notify 失敗：寫不進任務收件匣（${error.message}）`); return 1; }
+    // Once typed in, a rerun only confirms: the first prompt may still be queued, and the watcher hands over the rest.
+    if (message.submitted) {
+      if (received(message.submitted.session, messageText(message), env)) {
+        markDelivered(task, messageId, { pane: message.submitted.pane, via: "prompt" });
+        console.log(`已送達總指揮（${message.submitted.pane}）`);
+      } else console.log(`已送進總指揮分頁（${message.submitted.pane}，${message.submitted.at}），還沒看到它收下；不重送，watcher 會確認或轉交`);
+      return 0;
+    }
     const target = currentCommanderPane(task, env);
+    const cold = target.pane ? coldMinutes(target.session, Date.now(), env) : null;
+    if (cold != null) {
+      writeAtomic(file, { ...message, attempts: [...message.attempts, { at: new Date().toISOString(), reason: `cold:${cold}` }] });
+      console.log(`沒有直接送：總指揮已閒置 ${cold} 分鐘，快取多半過期（直接送會被擋下或整段重讀）。已存進任務收件匣，由它的 watcher 轉交；急的話請 Hannah 決定要不要叫醒它`);
+      return 0;
+    }
     const sent = target.pane ? herdr(["agent", "prompt", target.pane, messageText(message)], { timeout: SEND_TIMEOUT_MS }) : null;
     if (sent?.ok) {
-      markDelivered(task, messageId, { pane: target.pane, via: "prompt" });
-      console.log(`已送達總指揮（${target.pane}）`);
+      // Accepted by herdr is not taken in by the session: a prompt hook can still refuse it.
+      const submitted = { at: new Date().toISOString(), pane: target.pane, session: target.session };
+      writeAtomic(file, { ...message, submitted });
+      if (awaitReceipt(target.session, messageText(message), env)) {
+        markDelivered(task, messageId, { pane: target.pane, via: "prompt" });
+        console.log(`已送達總指揮（${target.pane}）`);
+      } else console.log(`已送進總指揮分頁（${target.pane}），但還沒看到它收下（可能被擋下）；留在任務收件匣，watcher 會確認或轉交`);
       return 0;
     }
     const why = target.reason ?? sent?.error?.code ?? "送出失敗";
