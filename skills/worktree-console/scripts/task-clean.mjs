@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
-import { taskIdentity } from "./commander-scope.mjs";
+import { noteFolderCandidates, taskIdentity } from "./commander-scope.mjs";
 
 export const CLOSED_DAYS = 14;
 export const OWN_DAYS = 30;
@@ -12,7 +12,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const LOG = /\.log$/i;
 const PROFILE = /^\.?r\d+-chrome-|chrome.*profile/i;
-const KEEP = /^\.?keep/i;
+const KEEP = /keep/i;
 const PROTECTED_FILE = [/^readme/i, /^policy\.md$/i, /^decision-notes.*\.md$/i, /^decisions\.md$/i, /^handoff-v/i, KEEP];
 const PROTECTED_DIR = [/^history$/i, KEEP];
 
@@ -35,6 +35,19 @@ function measure(dir) {
     else { bytes += fs.lstatSync(full).size; files++; }
   }
   return { bytes, files };
+}
+
+/** Newest mtime of any file (or symlink) inside `dir`; directories only count when they hold nothing. */
+function newestMtime(dir) {
+  let newest = -Infinity;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch {}
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    try { newest = Math.max(newest, entry.isDirectory() && !entry.isSymbolicLink() ? newestMtime(full) : fs.lstatSync(full).mtimeMs); } catch {}
+  }
+  if (newest === -Infinity) { try { return fs.lstatSync(dir).mtimeMs; } catch { return -Infinity; } }
+  return newest;
 }
 
 function hasKeep(dir) {
@@ -60,15 +73,51 @@ function markdownIn(dir, out = { texts: [], oversized: false }) {
 }
 
 const decoded = (text) => text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
-const forms = (text) => [...new Set([text, decoded(text)].flatMap((t) => [t, t.normalize("NFC"), t.normalize("NFD")]))];
+const forms = (text) => [...new Set([text, decoded(text)].map((t) => t.normalize("NFC")))];
+
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+
+/** Notes folders (with lines/) whose README names `state` as their task state; TASK_CLEAN_NOTES_CANDIDATES (path list) replaces the registry lookup. */
+function notesFor(state, env) {
+  const listed = env.TASK_CLEAN_NOTES_CANDIDATES;
+  const candidates = listed !== undefined ? listed.split(path.delimiter).filter(Boolean) : noteFolderCandidates(env);
+  const found = new Set();
+  for (const candidate of candidates) {
+    const folder = real(candidate);
+    if (folder && isDir(path.join(folder, "lines")) && real(taskIdentity(folder, env)) === state) found.add(folder);
+  }
+  return [...found];
+}
+
+/** id or label first, worktree basename only when neither hits; among several matches an unclosed line wins, else the latest close. */
+function lineFor(lines, name) {
+  let hits = lines.filter((l) => l.id === name || l.label === name);
+  if (!hits.length) hits = lines.filter((l) => typeof l.worktree === "string" && path.basename(l.worktree) === name);
+  const open = hits.find((l) => l.status !== "closed");
+  if (open) return open;
+  return hits.reduce((best, l) => (!best || Date.parse(l.closedAt) > Date.parse(best.closedAt) || !Number.isFinite(Date.parse(best.closedAt)) ? l : best), undefined);
+}
 
 /** Read-only: what a clean would move, and why everything else stays. */
-export function planTaskClean({ dir, now = Date.now(), days = CLOSED_DAYS } = {}) {
-  const plan = { dir, candidates: [], protectedSkipped: [], skippedLines: [], unsupported: null, files: 0, bytes: 0 };
+export function planTaskClean({ dir, now = Date.now(), days = CLOSED_DAYS, env = process.env } = {}) {
+  const plan = { dir, notes: null, resolvedFrom: null, candidates: [], protectedSkipped: [], skippedLines: [], unsupported: null, files: 0, bytes: 0 };
   let notes;
   try { notes = fs.realpathSync(dir); } catch { plan.unsupported = `讀不到任務資料夾：${dir}`; return plan; }
   const found = readState(notes);
   if (!found || !Array.isArray(found.state.lines)) { plan.unsupported = "沒有 task-state.json，無法判定工作線結案時間，整個任務略過。"; return plan; }
+  if (!isDir(path.join(notes, "lines"))) {
+    const matches = notesFor(real(found.root) ?? found.root, env).filter((folder) => folder !== notes);
+    if (matches.length !== 1) {
+      plan.unsupported = matches.length
+        ? `${dir} 是任務狀態資料夾、沒有 lines/，但有多個筆記資料夾指向它，無法自動選：${matches.join("、")}。請改給其中一個筆記資料夾。`
+        : `${dir} 是任務狀態資料夾、沒有 lines/，找不到對應的筆記資料夾，請改給筆記資料夾。`;
+      return plan;
+    }
+    plan.resolvedFrom = notes;
+    notes = matches[0];
+  }
+  plan.notes = notes;
   const blob = JSON.stringify(found.state);
   const linesRoot = path.join(notes, "lines");
   // A file named in the task's README, board.md or any note under lines/ is still in use by that text; unreadable or oversized notes protect everything.
@@ -89,21 +138,29 @@ export function planTaskClean({ dir, now = Date.now(), days = CLOSED_DAYS } = {}
     plan.bytes += bytes;
   };
   const skip = (full, why) => plan.protectedSkipped.push({ rel: unix(path.relative(notes, full)), why });
-  const walk = (current, inherited, why) => {
+  // unregistered: browser profiles are judged by their own newest file; profilesOnly: the rest of the folder is still active.
+  const walk = (current, inherited, why, { unregistered = false, profilesOnly = false } = {}) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
-      if (entry.isSymbolicLink()) { if (IMAGE.test(entry.name) || LOG.test(entry.name) || PROFILE.test(entry.name)) skip(full, "符號連結"); continue; }
+      if (entry.isSymbolicLink()) { if (!profilesOnly && (IMAGE.test(entry.name) || LOG.test(entry.name) || PROFILE.test(entry.name))) skip(full, "符號連結"); continue; }
       if (entry.isDirectory()) {
         const guarded = inherited ?? (PROTECTED_DIR.some((re) => re.test(entry.name)) ? "保護目錄" : null);
         if (PROFILE.test(entry.name)) {
           const reason = guarded ?? (hasKeep(full) ? "內含 keep 標記" : unsure() ?? (referenced(full) ? "任務狀態引用" : null));
           if (reason) { skip(full, reason); continue; }
+          let reasonWhy = `${why}：瀏覽器 profile`;
+          if (unregistered) {
+            const quiet = now - newestMtime(full);
+            if (quiet < days * DAY) continue;
+            const idle = Math.floor(quiet / DAY);
+            reasonWhy = `瀏覽器 profile 閒置 ${idle} 天`;
+          }
           const size = measure(full);
-          add(full, "profile", size.bytes, size.files, `${why}：瀏覽器 profile`);
-        } else walk(full, guarded, why);
+          add(full, "profile", size.bytes, size.files, reasonWhy);
+        } else walk(full, guarded, why, { unregistered, profilesOnly });
         continue;
       }
-      if (!entry.isFile() || !(IMAGE.test(entry.name) || LOG.test(entry.name))) continue;
+      if (profilesOnly || !entry.isFile() || !(IMAGE.test(entry.name) || LOG.test(entry.name))) continue;
       const reason = inherited ?? (PROTECTED_FILE.some((re) => re.test(entry.name)) ? "保護檔名" : unsure() ?? (referenced(full) ? "任務狀態引用" : null));
       if (reason) { skip(full, reason); continue; }
       add(full, IMAGE.test(entry.name) ? "screenshot" : "log", fs.lstatSync(full).size, 1, `${why}：${IMAGE.test(entry.name) ? "截圖" : "日誌"}`);
@@ -113,12 +170,24 @@ export function planTaskClean({ dir, now = Date.now(), days = CLOSED_DAYS } = {}
     if (!folder.isDirectory() && !folder.isSymbolicLink()) continue;
     const rel = `lines/${folder.name}`;
     const full = path.join(linesRoot, folder.name);
-    const line = found.state.lines.find((l) => l.id === folder.name || l.label === folder.name);
+    const line = lineFor(found.state.lines, folder.name);
     if (folder.isSymbolicLink()) { plan.skippedLines.push({ rel, why: "符號連結" }); continue; }
+    if (KEEP.test(folder.name)) { plan.skippedLines.push({ rel, why: "路徑含 keep，整個資料夾保護" }); continue; }
     let real;
     try { real = fs.realpathSync(full); } catch { continue; }
     if (!within(notes, real)) { plan.skippedLines.push({ rel, why: "在任務資料夾之外" }); continue; }
-    if (!line) { plan.skippedLines.push({ rel, why: "任務狀態沒有這條線，無法判定結案時間" }); continue; }
+    if (!line) {
+      // Folder names are hand-picked and rarely match a registered line, so an unregistered folder is judged by its newest file.
+      const quiet = now - newestMtime(full);
+      const idle = Math.floor(quiet / DAY);
+      if (quiet < days * DAY) {
+        plan.skippedLines.push({ rel, why: `未登記工作線，最近 ${Math.max(idle, 0)} 天內有檔案更動` });
+        walk(full, null, "", { unregistered: true, profilesOnly: true });
+        continue;
+      }
+      walk(full, null, `未登記工作線，資料夾閒置 ${idle} 天`, { unregistered: true });
+      continue;
+    }
     if (line.status !== "closed") { plan.skippedLines.push({ rel, why: "尚未結案" }); continue; }
     const closed = Date.parse(line.closedAt);
     if (!Number.isFinite(closed)) { plan.skippedLines.push({ rel, why: "已結案但沒有可用的結案時間，無法判定" }); continue; }
@@ -132,6 +201,7 @@ export function planTaskClean({ dir, now = Date.now(), days = CLOSED_DAYS } = {}
 export function renderPlan(plan, { limit = 30, hint = "確認後執行：console.mjs task-clean --yes" } = {}) {
   const out = [`清理預覽（${plan.dir}）`];
   if (plan.unsupported) return [...out, plan.unsupported];
+  if (plan.notes) out.push(plan.resolvedFrom ? `掃描的筆記資料夾：${plan.notes}（由狀態資料夾 ${plan.resolvedFrom} 反查）` : `掃描的筆記資料夾：${plan.notes}`);
   if (!plan.candidates.length && !plan.audit) out.push("沒有需要清理的檔案。");
   out.push(`會搬到垃圾桶：${plan.files} 個檔、${mib(plan.bytes)}（只讀，尚未動任何檔案）`);
   const sorted = [...plan.candidates].sort((a, b) => b.bytes - a.bytes);
@@ -144,8 +214,13 @@ export function renderPlan(plan, { limit = 30, hint = "確認後執行：console
     if (plan.protectedSkipped.length > 10) out.push(`  還有 ${plan.protectedSkipped.length - 10} 項`);
   }
   if (plan.skippedLines.length) {
-    out.push("略過的工作線：");
-    for (const s of plan.skippedLines) out.push(`  ${s.rel}  ${s.why}`);
+    const groups = new Map();
+    for (const s of plan.skippedLines) { const key = s.why.replace(/\d+/g, "N"); groups.set(key, (groups.get(key) ?? 0) + 1); }
+    out.push(`略過 ${plan.skippedLines.length} 個工作線：`);
+    for (const [reason, count] of [...groups].sort((a, b) => b[1] - a[1])) out.push(`  ${count} 個：${reason}`);
+    out.push("  例子：");
+    for (const s of plan.skippedLines.slice(0, 10)) out.push(`    ${s.rel}  ${s.why}`);
+    if (plan.skippedLines.length > 10) out.push(`  還有 ${plan.skippedLines.length - 10} 個（--json 看全部）`);
   }
   if (plan.candidates.length || plan.audit) out.push(hint);
   return out;

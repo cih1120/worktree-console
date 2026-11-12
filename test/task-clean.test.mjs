@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { planTaskClean } from "../skills/worktree-console/scripts/task-clean.mjs";
+import { planTaskClean, renderPlan } from "../skills/worktree-console/scripts/task-clean.mjs";
 
 const consolePath = path.resolve("skills/worktree-console/scripts/console.mjs");
 const NOW = Date.parse("2026-11-12T00:00:00Z");
@@ -29,13 +29,14 @@ function fixture(t) {
   fs.writeFileSync(path.join(task, "task-state.json"), JSON.stringify(state));
   return { root, task, put, env: { ...process.env, WORKTREE_CONSOLE_HOME: path.join(root, "home"), WORKTREE_CONSOLE_TRASH_DIR: path.join(root, "trash"), WORKTREE_CONSOLE_LOG_DIR: path.join(root, "logs") } };
 }
+const touch = (file, days) => { const at = new Date(NOW - days * 86400000); fs.utimesSync(file, at, at); };
 const rels = (plan) => plan.candidates.map((c) => c.rel).sort();
 
 test("只有結案滿 14 天的工作線，其截圖、日誌與瀏覽器 profile 是候選", (t) => {
   const f = fixture(t);
   f.put("lines/old/a.png"); f.put("lines/old/sub/b.JPG"); f.put("lines/old/run.log"); f.put("lines/old/note.txt");
   f.put("lines/old/.r9-chrome-x/Default/Cache/data", "0123456789"); f.put("lines/old/my-chrome-profile/f");
-  f.put("lines/fresh/a.png"); f.put("lines/open/a.png"); f.put("lines/nodate/a.png"); f.put("lines/ghost/a.png");
+  f.put("lines/fresh/a.png"); f.put("lines/open/a.png"); f.put("lines/nodate/a.png"); touch(f.put("lines/ghost/a.png"), 1);
   const plan = planTaskClean({ dir: f.task, now: NOW });
   assert.deepEqual(rels(plan), ["lines/old/.r9-chrome-x", "lines/old/a.png", "lines/old/my-chrome-profile", "lines/old/run.log", "lines/old/sub/b.JPG"]);
   assert.equal(plan.candidates.find((c) => c.kind === "profile" && c.rel.includes("r9")).bytes, 10);
@@ -43,7 +44,7 @@ test("只有結案滿 14 天的工作線，其截圖、日誌與瀏覽器 profil
   assert.match(why["lines/fresh"], /結案才 5 天/);
   assert.match(why["lines/open"], /尚未結案/);
   assert.match(why["lines/nodate"], /沒有可用的結案時間/);
-  assert.match(why["lines/ghost"], /任務狀態沒有這條線/);
+  assert.match(why["lines/ghost"], /未登記工作線，最近 1 天內有檔案更動/);
 });
 
 test("保護名單、引用中的證據、keep 標記與符號連結不成為候選", (t) => {
@@ -372,4 +373,181 @@ test("--approve 等不到狀態鎖時印中文訊息、不丟例外，也沒有�
   } finally { release(); }
   assert.ok(out.includes("清理正在進行，稍後再按一次"));
   assert.equal(readCleanupState(f.env).approved, undefined);
+});
+
+// A state folder (task-state.json, no lines/) plus notes folders whose README names it.
+function stateAndNotes(t, names = ["notes-a"]) {
+  const f = fixture(t);
+  const notes = names.map((name) => {
+    const dir = path.join(f.root, name);
+    fs.mkdirSync(path.join(dir, "lines", "old"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "README.md"), `# ${name}\nstate: ${f.task}\n`);
+    fs.writeFileSync(path.join(dir, "lines", "old", "a.png"), "x");
+    return dir;
+  });
+  return { ...f, notes, env: { ...f.env, TASK_CLEAN_NOTES_CANDIDATES: notes.join(path.delimiter) } };
+}
+
+test("給狀態資料夾（沒有 lines/）時，反查唯一指向它的筆記資料夾並掃描、預覽說明用了哪個", (t) => {
+  const f = stateAndNotes(t);
+  const plan = planTaskClean({ dir: f.task, now: NOW, env: f.env });
+  assert.equal(plan.unsupported, null);
+  assert.equal(plan.notes, fs.realpathSync(f.notes[0]));
+  assert.deepEqual(rels(plan), ["lines/old/a.png"]);
+  const text = renderPlan(plan).join("\n");
+  assert.match(text, /筆記資料夾.*notes-a/);
+});
+
+test("給狀態資料夾卻找不到或有多個筆記資料夾時：明確拒絕，不說沒有需要清理", (t) => {
+  const none = stateAndNotes(t);
+  const planNone = planTaskClean({ dir: none.task, now: NOW, env: { ...none.env, TASK_CLEAN_NOTES_CANDIDATES: "" } });
+  assert.match(planNone.unsupported, /找不到對應的筆記資料夾，請改給筆記資料夾/);
+  const many = stateAndNotes(t, ["notes-a", "notes-b"]);
+  const planMany = planTaskClean({ dir: many.task, now: NOW, env: many.env });
+  assert.match(planMany.unsupported, /notes-a/);
+  assert.match(planMany.unsupported, /notes-b/);
+  assert.equal(planMany.candidates.length, 0);
+  assert.ok(renderPlan(planMany).some((l) => /notes-b/.test(l)));
+});
+
+test("task-clean --dir 給狀態資料夾也走反查；watcher 的 cleanupTick 同樣", async (t) => {
+  const { cleanupTick, readCleanupState } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = stateAndNotes(t);
+  const run = spawnSync(process.execPath, [consolePath, "task-clean", "--dir", f.task], { encoding: "utf8", env: f.env });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /lines\/old\/a\.png/);
+  const lines = cleanupTick({ task: f.task, env: f.env, now: NOW });
+  assert.match(lines[0], /清理預覽：1 個檔/);
+  assert.equal(readCleanupState(f.env).lastPreview.files, 1);
+});
+
+test("未登記的 lines 資料夾：整個資料夾最新檔 14 天以上才當閒置，截圖與日誌成為候選", (t) => {
+  const f = fixture(t);
+  for (const rel of ["lines/ghost/a.png", "lines/ghost/sub/run.log", "lines/ghost/sub/n.txt", "lines/busy/old.png", "lines/busy/new.txt", "lines/edge/a.png"]) f.put(rel);
+  touch(f.task + "/lines/ghost/a.png", 20); touch(f.task + "/lines/ghost/sub/run.log", 30); touch(f.task + "/lines/ghost/sub/n.txt", 14);
+  touch(f.task + "/lines/busy/old.png", 40); touch(f.task + "/lines/busy/new.txt", 3);
+  touch(f.task + "/lines/edge/a.png", 13);
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/ghost/a.png", "lines/ghost/sub/run.log"]);
+  assert.match(plan.candidates[0].why, /未登記工作線，資料夾閒置 14 天/);
+  const why = Object.fromEntries(plan.skippedLines.map((s) => [s.rel, s.why]));
+  assert.match(why["lines/busy"], /未登記工作線，最近 3 天內有檔案更動/);
+  assert.match(why["lines/edge"], /最近 13 天內/);
+  assert.equal(why["lines/ghost"], undefined);
+});
+
+test("對得上登記線（id、label、worktree 資料夾名）的資料夾仍走結案規則，不看 mtime", (t) => {
+  const f = fixture(t);
+  const state = JSON.parse(fs.readFileSync(f.task + "/task-state.json", "utf8"));
+  state.lines.push({ id: "u1", label: "x", worktree: "/some/where/wt-name" });
+  fs.writeFileSync(f.task + "/task-state.json", JSON.stringify(state));
+  touch(f.put("lines/wt-name/a.png"), 90); touch(f.put("lines/open/a.png"), 90);
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), []);
+  const why = Object.fromEntries(plan.skippedLines.map((s) => [s.rel, s.why]));
+  assert.equal(why["lines/wt-name"], "尚未結案");
+  assert.equal(why["lines/open"], "尚未結案");
+});
+
+test("路徑任一段含 keep（v9-keep、foo_keep.png、工作線資料夾本身）都不成為候選", (t) => {
+  const f = fixture(t);
+  const files = ["lines/ghost/v9-keep/a.png", "lines/ghost/shots/foo_keep.png", "lines/ghost/shots/plain.png", "lines/v9-keep-top/a.png", "lines/ghost/.r1-chrome-k/Default/a.png", "lines/ghost/x_keep_y/.r2-chrome-z/a.png"];
+  for (const rel of files) touch(f.put(rel), 40);
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/ghost/.r1-chrome-k", "lines/ghost/shots/plain.png"]);
+  const skipped = Object.fromEntries(plan.protectedSkipped.map((s) => [s.rel, s.why]));
+  assert.equal(skipped["lines/ghost/v9-keep/a.png"], "保護目錄");
+  assert.equal(skipped["lines/ghost/shots/foo_keep.png"], "保護檔名");
+  assert.equal(skipped["lines/ghost/x_keep_y/.r2-chrome-z"], "保護目錄");
+  assert.equal(plan.skippedLines.find((s) => s.rel === "lines/v9-keep-top")?.why, "路徑含 keep，整個資料夾保護");
+});
+
+test("多條登記線共用同一資料夾名時，只要有一條沒結案就不清；全部結案才取最晚的結案時間", (t) => {
+  const f = fixture(t);
+  const state = JSON.parse(fs.readFileSync(f.task + "/task-state.json", "utf8"));
+  state.lines.push(
+    { id: "a", label: "a", worktree: "/x/shared", status: "closed", closedAt: ago(40) },
+    { id: "b", label: "b", worktree: "/y/shared" },
+    { id: "c", label: "c", worktree: "/x/both", status: "closed", closedAt: ago(40) },
+    { id: "d", label: "d", worktree: "/y/both", status: "closed", closedAt: ago(5) },
+    { id: "e", label: "e", worktree: "/x/byid", status: "closed", closedAt: ago(40) },
+    { id: "byid", label: "byid" },
+  );
+  fs.writeFileSync(f.task + "/task-state.json", JSON.stringify(state));
+  for (const name of ["shared", "both", "byid"]) touch(f.put(`lines/${name}/a.png`), 90);
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), []);
+  const why = Object.fromEntries(plan.skippedLines.map((s) => [s.rel, s.why]));
+  assert.equal(why["lines/shared"], "尚未結案");
+  assert.match(why["lines/both"], /結案才 5 天/);
+  assert.equal(why["lines/byid"], "尚未結案");
+});
+
+test("閒置的未登記資料夾仍保留全部保護：README／keep／引用／符號連結／過大 md", (t) => {
+  const f = fixture(t);
+  const files = ["lines/ghost/README.png", "lines/ghost/handoff-v1.log", "lines/ghost/history/a.png", "lines/ghost/keep-x/a.png", "lines/ghost/by-path.png", "lines/ghost/mentioned.png", "lines/ghost/state-ref.png", "lines/ghost/plain.png", "lines/ghost/.r1-chrome-k/.keep", "lines/ghost/.r1-chrome-k/d"];
+  for (const rel of files) touch(f.put(rel), 30);
+  const state = JSON.parse(fs.readFileSync(f.task + "/task-state.json", "utf8"));
+  state.reports = [{ id: "r", evidence: ["lines/ghost/state-ref.png"] }];
+  fs.writeFileSync(f.task + "/task-state.json", JSON.stringify(state));
+  touch(f.put("lines/ghost/report.md", "![](by-path.png) 另見 mentioned.png"), 30);
+  fs.symlinkSync(f.put("outside.png"), path.join(f.task, "lines/ghost/link.png"));
+  const old = new Date(NOW - 30 * 86400000);
+  fs.lutimesSync(path.join(f.task, "lines/ghost/link.png"), old, old);
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/ghost/plain.png"]);
+  const skipped = Object.fromEntries(plan.protectedSkipped.map((s) => [s.rel, s.why]));
+  assert.equal(skipped["lines/ghost/link.png"], "符號連結");
+  assert.equal(skipped["lines/ghost/.r1-chrome-k"], "內含 keep 標記");
+  assert.equal(skipped["lines/ghost/state-ref.png"], "任務狀態引用");
+
+  const g = fixture(t);
+  touch(g.put("lines/ghost/a.png"), 30);
+  touch(g.put("lines/other/huge.md", "x".repeat(4 * 1048576 + 1)), 30);
+  assert.deepEqual(rels(planTaskClean({ dir: g.task, now: NOW })), []);
+});
+
+test("未登記資料夾裡的瀏覽器 profile 看自己的最新檔：閒置 14 天以上就是候選，即使資料夾其餘部分還在動", (t) => {
+  const f = fixture(t);
+  touch(f.put("lines/busy/new.txt"), 2); touch(f.put("lines/busy/shot.png"), 60); touch(f.put("lines/busy/run.log"), 60);
+  touch(f.put("lines/busy/.r9-chrome-a/Default/a"), 20); touch(f.put("lines/busy/.r9-chrome-a/Default/b"), 40);
+  touch(f.put("lines/busy/.r9-chrome-b/Default/a"), 40); touch(f.put("lines/busy/.r9-chrome-b/Default/b"), 5);
+  touch(f.put("lines/busy/.r9-chrome-c/.keep"), 40); touch(f.put("lines/busy/.r9-chrome-c/d"), 40);
+  touch(f.put("lines/busy/.r9-chrome-d/d"), 40);
+  touch(f.put("lines/busy/history/.r9-chrome-h/d"), 40);
+  const state = JSON.parse(fs.readFileSync(f.task + "/task-state.json", "utf8"));
+  state.reports = [{ id: "r", evidence: ["lines/busy/.r9-chrome-d"] }];
+  fs.writeFileSync(f.task + "/task-state.json", JSON.stringify(state));
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/busy/.r9-chrome-a"]);
+  assert.match(plan.candidates[0].why, /瀏覽器 profile 閒置 20 天/);
+  const skipped = Object.fromEntries(plan.protectedSkipped.map((s) => [s.rel, s.why]));
+  assert.equal(skipped["lines/busy/.r9-chrome-c"], "內含 keep 標記");
+  assert.equal(skipped["lines/busy/.r9-chrome-d"], "任務狀態引用");
+  assert.equal(skipped["lines/busy/history/.r9-chrome-h"], "保護目錄");
+  assert.ok(plan.skippedLines.some((s) => s.rel === "lines/busy" && /最近 2 天內/.test(s.why)));
+});
+
+test("已登記且未結案的工作線，其 profile 不因自己閒置而成為候選", (t) => {
+  const f = fixture(t);
+  touch(f.put("lines/open/.r9-chrome-a/d"), 90);
+  assert.deepEqual(rels(planTaskClean({ dir: f.task, now: NOW })), []);
+});
+
+test("預覽把略過的工作線依原因彙總：每種原因的個數、最多 10 行例子與「還有 N 個」，--json 保留全部", (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 25; i++) touch(f.put(`lines/busy-${String(i).padStart(2, "0")}/a.png`), 1 + (i % 3));
+  f.put("lines/open/a.png");
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.equal(plan.skippedLines.length, 26);
+  const text = renderPlan(plan);
+  assert.ok(text.length < 25, text.join("\n"));
+  const joined = text.join("\n");
+  assert.match(joined, /略過 26 個工作線/);
+  assert.match(joined, /25 個：未登記工作線，最近 N 天內有檔案更動/);
+  assert.match(joined, /1 個：尚未結案/);
+  assert.match(joined, /還有 16 個/);
+  assert.match(joined, /掃描的筆記資料夾：/);
+  const run = spawnSync(process.execPath, [consolePath, "task-clean", "--dir", f.task, "--json"], { encoding: "utf8", env: f.env });
+  assert.equal(JSON.parse(run.stdout).skippedLines.length, 26);
 });
