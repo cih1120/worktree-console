@@ -37,7 +37,7 @@ are English.
 - `status-icon.ts` 動畫只給需要使用者處理的狀態（round14-motion-spec.md）：工作中靜止 ✳；待回答只有 `primaryKey()` 選出的首要題 ◊／⋄ 每 900ms 交替，其餘待回答固定 ◊；所有可見待授權 ⊛ 都明暗呼吸（共用 tick，blocked 1.2s／text3 0.6s，2026-10-08 Hannah）；異常與卡住永遠靜止（紅色＋!）。新到閃一次（300ms，◊ 與 ⋄、其他符號與 · 交替，共 6 格）後停。帶與任務列共用 session／line key，同一目標帶優先動畫，不因隱藏帶而另選第一列。
 - 魔改版符號（預覽 fork 版，2026-10-08 Hannah 照推薦）：待辦 ◊ 待回答、! 受阻、⍚ 待驗收、➞ 進行、◦ 待辦、= 停泊、✓ 完成、✗ 取消、✶ 未核對，集中在 `skills/worktree-console/scripts/fork-glyphs.mjs`，文字待辦、文字看板與 Focus 共用；共用核心 `renderTaskGraph` 預設仍是上游那組，fork console 傳入魔改版符號。全部新符號都是 East Asian Width N（單格），不加入 display-width 的歧義清單。
 - 動畫共用單一 150ms 時鐘，只更新影格與重繪、不輪詢資料。同時最多首要題、一則新到、事件／已確認 writing 的 handoff 各一處；事件依實體任務、穩定 session／line 身分與時間去重；首次載入不算新到，沒名額停格、不排隊補播。沒有可見動畫或停用專注時取消並歸零。
-- Focus 帶維持 S0 底板與 S1 圓角卡片，問題單列截斷；低高度依序移除佇列、底板 padding、框線。≥80 欄即使佇列隱藏仍保留數字熱鍵；窄版只保留 0／8／9。
+- Focus 帶維持 S0 底板與 S1 圓角卡片，問題單列截斷；低高度依序移除佇列、底板 padding、框線。按鈕字樣為「看問題 9」「先放後面 8」「開面板 0」，數字在字尾；佇列晶片不畫數字，≥80 欄的 1–7 熱鍵掛在高度 0 的隱藏按鈕上（真實終端測試已驗宿主會登記），佇列隱藏時仍有效；窄版只保留 0／8／9。
 
 ## Handoff dispatch guard (fork)
 
@@ -50,8 +50,8 @@ are English.
 ## Panel v2 (fork)
 
 - 面板卡片無框與空白分隔，一般有問題兩列、無問題一列；選中 SEL＋self 左緣 `▌` 才展開完整詳情。選取與翻頁不投遞，查看問題與既有操作保持明確按鈕。
-- 清單模式 ↑↓ 只換項目；`v 操作` 進入選中項目的詳情操作，person 焦點導覽僅在該項目的查看、取消封存、上段／下段間循環，Enter 執行；`v 回清單` 或 Esc 返回清單並聚焦原項目。宿主沒有 pane ←／→ 事件，沿用字母 hotkey。操作模式的 person 關閉事件先返回清單，再按才關面板，提示同時說明此規則。
-- 可見性依宿主回傳的 bodyRows／offset 與程式列高模型計算，不讀取終端畫格幾何。session 清單（只在沒有綁定任務時出現）共同配置固定詳情、操作提示、控制列、尾頁 footer 及可見圖例高度，清單禁止 flexShrink；任務頁扣除固定詳情、操作提示與控制列。只有模型內可見符號能佔動畫名額或列進圖例。測試共用 `inViewport()` 與掛載列高，不宣稱已驗真實終端裁切；測試工具的 Pane 沒有 Client，`Mounted.key()` 無法投遞 Esc。無問題的一列保留最後動態，與 ★／時間共用欄寬，選中詳情保留完整摘要。
+- ↑↓ 只換項目，沒有操作模式：選中卡的詳情直接帶「查看問題」與（封存者）「取消封存」，session 分頁與任務面板相同，點擊執行，任務面板仍由 `checkMutation` 把關。Esc／關閉依序先收圖例、再關面板；綁定任務的面板在收圖例那一步回 `{value: undefined}` 拒絕關閉。宿主沒有 pane ←／→ 事件，沿用字母 hotkey。
+- 可見性依宿主回傳的 bodyRows／offset 與程式列高模型計算，不讀取終端畫格幾何。session 清單（只在沒有綁定任務時出現）共同配置固定詳情、控制列、尾頁 footer 及可見圖例高度，清單禁止 flexShrink；任務頁扣除固定詳情與控制列。只有模型內可見符號能佔動畫名額或列進圖例。測試共用 `inViewport()` 與掛載列高，不宣稱已驗真實終端裁切；測試工具的 Pane 沒有 Client，`Mounted.key()` 無法投遞 Esc。無問題的一列保留最後動態，與 ★／時間共用欄寬，選中詳情保留完整摘要。
 - `console.mjs focus` 失敗或逾時（mod 的 60 秒）時保留畫面並計數；綁定任務不清空，標頭時間、任務按鍵列、控制列與專注帶顯示「更新失敗」，滿一分鐘改「~ 資料 N 分前」（最後成功到最後失敗，用 `$.clock.now()`）；未綁任務維持第 3 次才清空。
 - `d` 切換密集一列清單；底部共用詳情固定高度，長內容可用上段／下段讀完。密度與首次圖例／收合狀態存 plugin `panel-v2`，不寫任務資料夾。完成分區預設收合、可展開，未核對數仍留在標題。
 - 圖例只列目前可見狀態族，靜態列出影格，不消耗第四個動畫名額。底部 `l 圖例` 可點擊，`l` 切換圖例；宿主 hotkey 只接受 0–9／a–z，因此不用 `?`，不能宣稱支援真正 `?` 鍵。
@@ -105,6 +105,7 @@ are English.
 
 - `commander-actions.mjs` 只接受已綁定任務、registry 指向自己 pane 且 session 身分吻合的 console；worker 與未綁定 console 不顯示按鈕，指令以繁體中文拒絕。
 - `commander-ping` 沿用投遞與畫面確認，只送一次；最後模型呼叫滿 60 分鐘、狀態不明、正在執行或該 pane 有任何上游記錄時拒絕，送出前重查 `checkMutation()`。自己的每次 stop 投遞保留獨立保存，不改寫上游 kept／keptAt；明確拒送釋放保留，不明投遞保留防重送，兩者都不自動重送。快取過期後不靠重送繞過保護。
+- 面板底部的總指揮列只有四顆按鈕：寫交接文件（`commander-handoff`）、狀況與繼續（`commander-say --text status|continue`，只送白名單文字「狀況」「繼續」，沿用 Ping 的投遞：送前 `checkMutation`、這次停下只送一次、結果不明不重送、明確拒送可再按；**不套用** Ping 的「快取已過期」拒絕（`sayBlocked` 只看這次停下是否已送出與 scope 原因），這是刻意保留：狀況與繼續是人對總指揮說話，快取冷了照送、由人承擔重讀成本）、照推薦（`commander-recommend --id <題>`，只在第一個待決題的建議剛好是它自己的選項時才出現，答案取自該題的建議、不編造，題目與送前身分重查不符就拒絕，再呼叫既有的 `task question answer --dir`）。Pin 與 Ping 沒有按鈕，`commander-pin`／`commander-ping` 指令與 watcher 邏輯照舊。
 - `commander-pin on|off` 在 keepalive 旁的 scope state 保存旗標；既有 focus 輪詢在停下滿 KEEPALIVE_AFTER_MS 時每個 stop 最多送一次 Ping，不另建 timer／process。上游保溫與交棒優先；共享投遞鎖防止並送，Pin 不延後自動交棒。
 - `commander-handoff` 只請本 session 寫 `<task>/handoff-v<N>.md`（最大編號加一），交代現況、下一步與待釐清問題。`commander-status` 與 focus 狀態僅在該確切文件存在且 mtime > sentAt 時確認成功；三種操作均不建立或關閉 pane、不開新 session、不接力。
 - handoff 在投遞前保存 `{path, sentAt}`，投遞未確認仍保留確切文件防護；精確文件確認為 confirmed，十五分鐘未產檔為 failed（未寫出），按鈕可要求新的編號，不重用未產檔的舊路徑。程序中斷的送出中在下一次 status／poll 持鎖時轉 uncertain（結果不明），不重送；新文件確認或較新的權威狀態清除 UI 舊失敗。
@@ -152,3 +153,10 @@ are English.
 - 三個選填設定（`hooks/handoff-config.mjs`，上游檔只留呼叫點）：`claudeArgs`／`AUTO_HANDOFF_CLAUDE_ARGS` 加進新 `claude` 的啟動參數；`afterNote` 在說明與附錄寫完後執行並可改接手指令裡的說明路徑，任何失敗退回原路徑且只記 event（`afterNote.outcome`），不擋交棒；`noteInstructions` 接在要求寫說明的那段話後。全不設時 argv、路徑、文字與加入前逐字相同；`skills/handoff/SKILL.md` 有完整說明。測試在 `test/auto-handoff-config.test.mjs`。
 - 選填 `effortFromNote`／`AUTO_HANDOFF_EFFORT_FROM_NOTE`（邏輯在 `hooks/handoff-config.mjs`）：值是預設 effort；非總指揮的接手者帶 `--effort`，取最終說明的第一行 `Effort:`，無效或缺少時用預設值，並取代 `claudeArgs` 裡的 `--effort`；綁定任務的總指揮維持 `COMMANDER_SUCCESSOR_ARGS`，不改 `claudeArgs`、不記 event。其他接手者 event 記 `effort`／`effortIgnored`。不設時 argv 逐字不變。測試在 `test/auto-handoff-config.test.mjs`。
 - 選填 `waitForBackground`／`AUTO_HANDOFF_WAIT_FOR_BACKGROUND`（邏輯在 `hooks/handoff-background.mjs`）：只對 context 門檻觸發，本 session 還有背景 Agent／Task／Bash（`run_in_background` 且沒有終態 `<task-notification>`）時延後，連續 `waitForBackgroundMax`（預設 20）次後放行；event 記 `deferred`／`background`／`deferrals`／`backgroundWait`。不設時行為不變。測試在 `test/auto-handoff-background.test.mjs`。
+
+## Cleanup (fork)
+
+- `console.mjs task-clean`（`task-clean.mjs`、`task-clean-cli.mjs`）預設只預覽。候選只有「已結案且 `closedAt` 滿 14 天」的工作線（`lines/<id 或 label>/`）底下的截圖、`*.log` 與瀏覽器 profile 資料夾（`.rN-chrome-*`、含 `chrome…profile`）；結案時間讀 `task-state.json`（Markdown 任務沒有、判不出時整個略過並說明）。永不碰：README*、policy.md、decision-notes*.md、decisions.md、所有 handoff-v*、`history/`、`keep*`／`.keep*`、`task-state` 內任何字串引用到的路徑、檔名或相對路徑出現在任務 README*／board.md 或 `lines/**` 任一 `*.md` 的檔案（比對容忍百分比編碼與 NFC／NFD；任一 md 超過 4 MiB 或讀不到就整個任務的候選全部保護並說明）、未結案工作線、符號連結、任務資料夾之外。
+- `--yes` 搬到 `WORKTREE_CONSOLE_TRASH_DIR`（預設 `~/.Trash`）的 `worktree-console-clean-<id>/`，保留相對路徑，先寫 `<config home>/cleanups/<id>.json`（原路徑→垃圾桶路徑）再搬；跨磁碟改複製、核對一致後才移除原檔，絕不 `rm` 未核對的資料。`--restore <id>` 放回原路徑，原路徑已有檔案就不覆蓋並列衝突，可重跑補還原。
+- `--own` 同一套預覽／`--yes`／還原，對象是 `WORKTREE_CONSOLE_LOG_DIR`（預設 `~/.worktree-console`）`transcripts/` 內 mtime 超過 30 天的檔，以及 `herdr-audit.jsonl` 超過 10 MiB 時搬走 30 天前的前段（沒有時間戳則留最後 10 MiB 整行），其餘用暫存檔加 rename 換上，被搬走的行存成垃圾桶檔。
+- watcher（`task-clean-schedule.mjs` 的 `cleanupTick`，不另建 timer／process）每天預覽一次並印一行「清理預覽」；只有 `<config home>/cleanup-state.json` 的 `approved: true`（唯一寫入者是 `task-clean --approve`）才每 7 天實際清一次並印數量、大小與清單編號。狀態檔在 `cleanup-state.json.lock` 下先認領 `lastCheckAt`／`lastCleanAt` 再規劃與清理（清到一半程序死掉要等 7 天，清單與 `--restore` 照常可用），寫回前重讀以保留 `approved`；`--approve` 等不到鎖時印「清理正在進行，稍後再按一次」。任何失敗只回空，不擋 watcher。測試在 `test/task-clean.test.mjs`，全用暫存目錄與環境覆寫。

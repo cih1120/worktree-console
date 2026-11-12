@@ -1,0 +1,375 @@
+import "./fixtures/isolate-env.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { planTaskClean } from "../skills/worktree-console/scripts/task-clean.mjs";
+
+const consolePath = path.resolve("skills/worktree-console/scripts/console.mjs");
+const NOW = Date.parse("2026-11-12T00:00:00Z");
+const ago = (days) => new Date(NOW - days * 86400000).toISOString();
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wtc-clean-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const task = path.join(root, "task");
+  const put = (rel, content = "x") => { const file = path.join(task, rel); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content); return file; };
+  const state = {
+    lines: [
+      { id: "old", label: "舊線", status: "closed", closedAt: ago(20) },
+      { id: "fresh", label: "新線", status: "closed", closedAt: ago(5) },
+      { id: "open", label: "進行中" },
+      { id: "nodate", label: "無時間", status: "closed" },
+    ],
+    reports: [{ id: "r1", evidence: ["lines/old/evidence.png"] }],
+  };
+  fs.mkdirSync(task, { recursive: true });
+  fs.writeFileSync(path.join(task, "task-state.json"), JSON.stringify(state));
+  return { root, task, put, env: { ...process.env, WORKTREE_CONSOLE_HOME: path.join(root, "home"), WORKTREE_CONSOLE_TRASH_DIR: path.join(root, "trash"), WORKTREE_CONSOLE_LOG_DIR: path.join(root, "logs") } };
+}
+const rels = (plan) => plan.candidates.map((c) => c.rel).sort();
+
+test("只有結案滿 14 天的工作線，其截圖、日誌與瀏覽器 profile 是候選", (t) => {
+  const f = fixture(t);
+  f.put("lines/old/a.png"); f.put("lines/old/sub/b.JPG"); f.put("lines/old/run.log"); f.put("lines/old/note.txt");
+  f.put("lines/old/.r9-chrome-x/Default/Cache/data", "0123456789"); f.put("lines/old/my-chrome-profile/f");
+  f.put("lines/fresh/a.png"); f.put("lines/open/a.png"); f.put("lines/nodate/a.png"); f.put("lines/ghost/a.png");
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/old/.r9-chrome-x", "lines/old/a.png", "lines/old/my-chrome-profile", "lines/old/run.log", "lines/old/sub/b.JPG"]);
+  assert.equal(plan.candidates.find((c) => c.kind === "profile" && c.rel.includes("r9")).bytes, 10);
+  const why = Object.fromEntries(plan.skippedLines.map((s) => [s.rel, s.why]));
+  assert.match(why["lines/fresh"], /結案才 5 天/);
+  assert.match(why["lines/open"], /尚未結案/);
+  assert.match(why["lines/nodate"], /沒有可用的結案時間/);
+  assert.match(why["lines/ghost"], /任務狀態沒有這條線/);
+});
+
+test("保護名單、引用中的證據、keep 標記與符號連結不成為候選", (t) => {
+  const f = fixture(t);
+  f.put("lines/old/README.png"); f.put("lines/old/handoff-v1.log");
+  f.put("lines/old/evidence.png"); f.put("lines/old/history/a.png"); f.put("lines/old/keep-this/a.png"); f.put("lines/old/.keep.png");
+  f.put("lines/old/.r1-chrome-k/.keep"); f.put("lines/old/plain.png");
+  fs.symlinkSync(f.put("outside.png"), path.join(f.task, "lines/old/link.png"));
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/old/plain.png"]);
+  const skipped = Object.fromEntries(plan.protectedSkipped.map((s) => [s.rel, s.why]));
+  assert.equal(skipped["lines/old/evidence.png"], "任務狀態引用");
+  assert.equal(skipped["lines/old/history/a.png"], "保護目錄");
+  assert.equal(skipped["lines/old/link.png"], "符號連結");
+  assert.equal(skipped["lines/old/.r1-chrome-k"], "內含 keep 標記");
+});
+
+test("指到任務資料夾外的 lines 子資料夾與沒有 task-state 的任務整個略過", (t) => {
+  const f = fixture(t);
+  const outside = path.join(f.root, "elsewhere"); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, "a.png"), "x");
+  fs.mkdirSync(path.join(f.task, "lines"), { recursive: true });
+  fs.symlinkSync(outside, path.join(f.task, "lines/old"));
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.equal(plan.candidates.length, 0);
+  assert.equal(plan.skippedLines[0].why, "符號連結");
+  fs.rmSync(path.join(f.task, "task-state.json"));
+  assert.match(planTaskClean({ dir: f.task, now: NOW }).unsupported, /沒有 task-state\.json/);
+});
+
+test("task-clean 預設只預覽：列出內容、不動檔案，--json 可讀", (t) => {
+  const f = fixture(t);
+  const file = f.put("lines/old/a.png", "x".repeat(2048));
+  const run = (...args) => spawnSync(process.execPath, [consolePath, "task-clean", "--dir", f.task, ...args], { encoding: "utf8", env: f.env });
+  const text = run();
+  assert.equal(text.status, 0);
+  assert.match(text.stdout, /清理預覽/);
+  assert.match(text.stdout, /lines\/old\/a\.png/);
+  assert.match(text.stdout, /尚未動任何檔案/);
+  assert.ok(fs.existsSync(file));
+  const json = JSON.parse(run("--json").stdout);
+  assert.equal(json.files, 1);
+  assert.equal(json.candidates[0].rel, "lines/old/a.png");
+});
+
+const tree = (root) => {
+  const out = [];
+  const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const full = path.join(dir, e.name); if (e.isDirectory()) walk(full); else out.push(path.relative(root, full)); } };
+  walk(root);
+  return out.sort();
+};
+
+test("--yes 把候選搬進垃圾桶並保留相對路徑，寫清單，保護檔不動", (t) => {
+  const f = fixture(t);
+  f.put("lines/old/a.png", "AAA"); f.put("lines/old/.r9-chrome-x/Default/d", "DDDD"); f.put("lines/old/README.md", "r"); f.put("lines/fresh/a.png", "F");
+  const run = (...args) => spawnSync(process.execPath, [consolePath, "task-clean", "--dir", f.task, ...args], { encoding: "utf8", env: f.env });
+  const done = run("--yes");
+  assert.equal(done.status, 0, done.stdout);
+  const id = done.stdout.match(/清單編號 (\S+?)；/)[1];
+  assert.deepEqual(tree(f.task).filter((p) => p.startsWith("lines")), ["lines/fresh/a.png", "lines/old/README.md"]);
+  const trashed = path.join(f.root, "trash", `worktree-console-clean-${id}`, "task");
+  assert.deepEqual(tree(trashed), ["lines/old/.r9-chrome-x/Default/d", "lines/old/a.png"]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(f.root, "home", "cleanups", `${id}.json`), "utf8"));
+  assert.equal(manifest.entries.length, 2);
+  assert.ok(manifest.entries.every((e) => e.state === "moved" && e.from.startsWith(fs.realpathSync(f.task)) && e.to.startsWith(trashed.replace(/task$/, ""))));
+});
+
+test("--restore 放回原路徑；原路徑已有檔案就不覆蓋並回報衝突", (t) => {
+  const f = fixture(t);
+  f.put("lines/old/a.png", "AAA"); f.put("lines/old/b.png", "BBB");
+  const run = (...args) => spawnSync(process.execPath, [consolePath, "task-clean", ...args], { encoding: "utf8", env: f.env });
+  const id = run("--dir", f.task, "--yes").stdout.match(/清單編號 (\S+?)；/)[1];
+  f.put("lines/old/b.png", "NEW");
+  const back = run("--restore", id);
+  assert.equal(back.status, 1);
+  assert.match(back.stdout, /已還原 1 項，1 項沒還原/);
+  assert.match(back.stdout, /衝突，不覆蓋.*b\.png/);
+  assert.equal(fs.readFileSync(path.join(f.task, "lines/old/a.png"), "utf8"), "AAA");
+  assert.equal(fs.readFileSync(path.join(f.task, "lines/old/b.png"), "utf8"), "NEW");
+  fs.rmSync(path.join(f.task, "lines/old/b.png"));
+  const again = run("--restore", id);
+  assert.equal(again.status, 0, again.stdout);
+  assert.equal(fs.readFileSync(path.join(f.task, "lines/old/b.png"), "utf8"), "BBB");
+  assert.equal(run("--restore", "../x").status, 1);
+});
+
+test("跨磁碟（EXDEV）先複製核對，核對通過才移除原檔；核對失敗原檔保留", async (t) => {
+  const { applyClean } = await import("../skills/worktree-console/scripts/task-clean.mjs");
+  const f = fixture(t);
+  f.put("lines/old/a.png", "AAA"); f.put("lines/old/.r9-chrome-x/d", "DD");
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  const exdev = () => { throw Object.assign(new Error("cross"), { code: "EXDEV" }); };
+  const result = applyClean(plan, { env: f.env, now: NOW, io: { rename: exdev } });
+  assert.equal(result.failed.length, 0);
+  assert.deepEqual(tree(f.task).filter((p) => p.startsWith("lines")), []);
+  assert.deepEqual(tree(result.trashRoot), ["task/lines/old/.r9-chrome-x/d", "task/lines/old/a.png"]);
+
+  const g = fixture(t);
+  g.put("lines/old/a.png", "AAA");
+  const plan2 = planTaskClean({ dir: g.task, now: NOW });
+  const fsMod = await import("node:fs");
+  const original = fsMod.default.cpSync;
+  fsMod.default.cpSync = (from, to, opts) => { original(from, to, opts); fsMod.default.writeFileSync(to, "CORRUPT-LONGER"); };
+  try {
+    const failedRun = applyClean(plan2, { env: g.env, now: NOW + 1, io: { rename: exdev } });
+    assert.equal(failedRun.failed.length, 1);
+  } finally { fsMod.default.cpSync = original; }
+  assert.equal(fs.readFileSync(path.join(g.task, "lines/old/a.png"), "utf8"), "AAA");
+});
+
+test("跨磁碟複製後內容被換成同樣大小的別的內容，核對失敗、原檔保留", async (t) => {
+  const { applyClean } = await import("../skills/worktree-console/scripts/task-clean.mjs");
+  const g = fixture(t);
+  g.put("lines/old/a.png", "AAA");
+  const plan = planTaskClean({ dir: g.task, now: NOW });
+  const exdev = () => { throw Object.assign(new Error("cross"), { code: "EXDEV" }); };
+  const fsMod = await import("node:fs");
+  const original = fsMod.default.cpSync;
+  fsMod.default.cpSync = (from, to, opts) => { original(from, to, opts); fsMod.default.writeFileSync(to, "BBB"); };
+  try {
+    assert.equal(applyClean(plan, { env: g.env, now: NOW, io: { rename: exdev } }).failed.length, 1);
+  } finally { fsMod.default.cpSync = original; }
+  assert.equal(fs.readFileSync(path.join(g.task, "lines/old/a.png"), "utf8"), "AAA");
+});
+
+function ownFixture(t) {
+  const f = fixture(t);
+  const transcripts = path.join(f.root, "logs", "transcripts");
+  fs.mkdirSync(transcripts, { recursive: true });
+  const old = path.join(transcripts, "old.jsonl"), recent = path.join(transcripts, "recent.jsonl");
+  fs.writeFileSync(old, "o"); fs.writeFileSync(recent, "r");
+  const days = (n) => new Date(Date.now() - n * 86400000);
+  fs.utimesSync(old, days(40), days(40)); fs.utimesSync(recent, days(5), days(5));
+  const audit = path.join(f.root, "home", "herdr-audit.jsonl");
+  fs.mkdirSync(path.dirname(audit), { recursive: true });
+  const line = (n, d) => JSON.stringify({ ts: days(d).toISOString(), n, pad: "p".repeat(1000) });
+  const lines = [...Array.from({ length: 6000 }, (_, i) => line(i, 60)), ...Array.from({ length: 6000 }, (_, i) => line(6000 + i, 3))];
+  fs.writeFileSync(audit, `${lines.join("\n")}\n`);
+  return { ...f, old, recent, audit, lines };
+}
+
+test("--own 預覽：超過 30 天的 transcripts 與超過 10 MiB 的 audit 前段，不動檔案", (t) => {
+  const f = ownFixture(t);
+  const before = fs.statSync(f.audit).size;
+  const run = (...args) => spawnSync(process.execPath, [consolePath, "task-clean", "--own", ...args], { encoding: "utf8", env: f.env });
+  const text = run();
+  assert.equal(text.status, 0);
+  assert.match(text.stdout, /transcripts\/old\.jsonl/);
+  assert.doesNotMatch(text.stdout, /recent\.jsonl/);
+  assert.match(text.stdout, /herdr-audit\.jsonl.*前 6000 行/);
+  assert.equal(fs.statSync(f.audit).size, before);
+  assert.ok(fs.existsSync(f.old));
+});
+
+test("--own --yes：old transcript 進垃圾桶、audit 只留近 30 天，被移除的行存成垃圾桶檔，--restore 還原", (t) => {
+  const f = ownFixture(t);
+  const original = fs.readFileSync(f.audit, "utf8");
+  const run = (...args) => spawnSync(process.execPath, [consolePath, "task-clean", "--own", ...args], { encoding: "utf8", env: f.env });
+  const done = run("--yes");
+  assert.equal(done.status, 0, done.stdout);
+  const id = done.stdout.match(/清單編號 (\S+?)；/)[1];
+  assert.ok(!fs.existsSync(f.old) && fs.existsSync(f.recent));
+  const kept = fs.readFileSync(f.audit, "utf8").trimEnd().split("\n");
+  assert.equal(kept.length, 6000);
+  assert.equal(JSON.parse(kept[0]).n, 6000);
+  const trash = path.join(f.root, "trash", `worktree-console-clean-${id}`, "own");
+  assert.equal(fs.readFileSync(path.join(trash, "herdr-audit.jsonl"), "utf8").trimEnd().split("\n").length, 6000);
+  assert.ok(fs.existsSync(path.join(trash, "transcripts", "old.jsonl")));
+  assert.deepEqual(fs.readdirSync(path.dirname(f.audit)).filter((n) => n.includes("tmp")), []);
+  assert.equal(run("--yes").stdout.trim(), "沒有需要清理的檔案。");
+  const restored = spawnSync(process.execPath, [consolePath, "task-clean", "--restore", id], { encoding: "utf8", env: f.env });
+  assert.equal(restored.status, 0, restored.stdout);
+  assert.equal(fs.readFileSync(f.audit, "utf8"), original);
+  assert.equal(fs.readFileSync(f.old, "utf8"), "o");
+});
+
+test("audit 沒有時間戳就退回只留最後 10 MiB 的整行；不到 10 MiB 不輪替", async () => {
+  const { auditSplit } = await import("../skills/worktree-console/scripts/task-clean.mjs");
+  const now = Date.now();
+  const small = Buffer.from("a\nb\n");
+  assert.equal(auditSplit(small, { now }), 0);
+  const plain = Buffer.from(Array.from({ length: 10 }, (_, i) => `line-${i}`).join("\n") + "\n");
+  const offset = auditSplit(plain, { now, max: 30 });
+  assert.ok(plain.length - offset <= 30 && plain.subarray(offset).toString().startsWith("line-"));
+  const recent = Buffer.from(JSON.stringify({ ts: new Date(now).toISOString() }) + "\n");
+  assert.equal(auditSplit(recent, { now, max: 5 }), 0);
+});
+
+test("watcher 排程：未同意時每天只預覽並提示一行，不動檔案；同意前永遠不清", async (t) => {
+  const { cleanupTick, readCleanupState } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  const file = f.put("lines/old/a.png", "x".repeat(4096));
+  const first = cleanupTick({ task: f.task, env: f.env, now: NOW });
+  assert.equal(first.length, 1);
+  assert.match(first[0], /^清理預覽：1 個檔、0\.0 MiB，說好才會開始自動清理/);
+  assert.deepEqual(cleanupTick({ task: f.task, env: f.env, now: NOW + 3600_000 }), []);
+  const next = cleanupTick({ task: f.task, env: f.env, now: NOW + 8 * 86400000 });
+  assert.match(next[0], /^清理預覽/);
+  assert.ok(fs.existsSync(file));
+  const state = readCleanupState(f.env);
+  assert.equal(state.approved, undefined);
+  assert.equal(state.lastPreview.files, 1);
+});
+
+test("--approve 後每 7 天實際清一次，下一則訊息寫明數量、大小與清單編號；沒東西不出聲", async (t) => {
+  const { cleanupTick, readCleanupState } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  const file = f.put("lines/old/a.png", "x");
+  const approve = spawnSync(process.execPath, [consolePath, "task-clean", "--approve"], { encoding: "utf8", env: f.env });
+  assert.equal(approve.status, 0);
+  assert.equal(readCleanupState(f.env).approved, true);
+  const lines = cleanupTick({ task: f.task, env: f.env, now: NOW });
+  assert.equal(lines.length, 1);
+  const id = lines[0].match(/清單 (\S+?)（/)[1];
+  assert.match(lines[0], /^\[清理\] 已清 1 個檔、0\.0 MiB/);
+  assert.ok(!fs.existsSync(file));
+  assert.ok(fs.existsSync(path.join(f.root, "home", "cleanups", `${id}.json`)));
+  f.put("lines/old/b.png", "y");
+  assert.deepEqual(cleanupTick({ task: f.task, env: f.env, now: NOW + 2 * 86400000 }), []);
+  assert.ok(fs.existsSync(path.join(f.task, "lines/old/b.png")));
+  assert.equal(cleanupTick({ task: f.task, env: f.env, now: NOW + 8 * 86400000 }).length, 1);
+  assert.deepEqual(cleanupTick({ task: f.task, env: f.env, now: NOW + 16 * 86400000 }), []);
+});
+
+test("排程失敗不外洩例外：任務資料夾壞掉或狀態檔損壞照常回傳", async (t) => {
+  const { cleanupTick } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, "home"), { recursive: true });
+  fs.writeFileSync(path.join(f.root, "home", "cleanup-state.json"), "{broken");
+  assert.deepEqual(cleanupTick({ task: path.join(f.root, "nope"), env: f.env, now: NOW }), []);
+  assert.doesNotThrow(() => cleanupTick({ task: f.task, env: { ...f.env, WORKTREE_CONSOLE_HOME: "/dev/null/x" }, now: NOW }));
+});
+
+test("README、board.md 或該線報告文字提到的檔名與相對路徑算引用中，不成為候選", (t) => {
+  const f = fixture(t);
+  f.put("lines/old/report.md", "截圖 shots/a.png 見上");
+  f.put("lines/old/shots/a.png"); f.put("lines/old/shots/b.png"); f.put("lines/old/c.png"); f.put("lines/old/d.log"); f.put("lines/old/plain.png");
+  f.put("README.md", "詳見 c.png");
+  f.put("board.md", "| 線 | lines/old/d.log |");
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/old/plain.png", "lines/old/shots/b.png"]);
+  const skipped = Object.fromEntries(plan.protectedSkipped.map((s) => [s.rel, s.why]));
+  assert.equal(skipped["lines/old/shots/a.png"], "任務狀態引用");
+});
+
+test("排程：規劃期間寫進去的 approved 不被寫回蓋掉", async (t) => {
+  const { cleanupTick, readCleanupState } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  f.put("lines/old/a.png");
+  const stateFile = path.join(f.root, "home", "cleanup-state.json");
+  cleanupTick({ task: f.task, env: f.env, now: NOW, fault: (where) => {
+    if (where === "afterClaim") fs.writeFileSync(stateFile, JSON.stringify({ ...readCleanupState(f.env), approved: true, approvedAt: "x" }));
+  } });
+  const state = readCleanupState(f.env);
+  assert.equal(state.approved, true);
+  assert.equal(state.approvedAt, "x");
+  assert.equal(state.lastCheckAt, NOW);
+  assert.equal(state.lastPreview.files, 1);
+});
+
+test("排程：先認領再規劃，兩個 watcher 不會都清；規劃丟錯也不會每輪重來", async (t) => {
+  const { cleanupTick, readCleanupState, approveCleanup } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  const file = f.put("lines/old/a.png");
+  approveCleanup({ env: f.env, now: NOW - 1000 });
+  let other;
+  const mine = cleanupTick({ task: f.task, env: f.env, now: NOW, fault: (where) => { if (where === "afterClaim") other = cleanupTick({ task: f.task, env: f.env, now: NOW }); } });
+  assert.equal(mine.length, 1);
+  assert.deepEqual(other, []);
+  assert.ok(!fs.existsSync(file));
+  assert.equal(readCleanupState(f.env).approved, true);
+
+  const g = fixture(t);
+  g.put("lines/old/a.png");
+  let planned = 0;
+  const boom = (where) => { if (where === "afterClaim") { planned++; throw new Error("boom"); } };
+  assert.deepEqual(cleanupTick({ task: g.task, env: g.env, now: NOW, fault: boom }), []);
+  assert.deepEqual(cleanupTick({ task: g.task, env: g.env, now: NOW + 3600_000, fault: boom }), []);
+  assert.equal(planned, 1);
+  assert.equal(readCleanupState(g.env).lastCheckAt, NOW);
+  assert.ok(!fs.existsSync(path.join(g.root, "home", "cleanup-state.json.lock")));
+});
+
+test("--approve 印出最近一次預覽的檔數與大小，狀態記下 approvedAt", async (t) => {
+  const { cleanupTick, readCleanupState } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  const empty = spawnSync(process.execPath, [consolePath, "task-clean", "--approve"], { encoding: "utf8", env: f.env });
+  assert.match(empty.stdout, /還沒有預覽紀錄/);
+  fs.rmSync(path.join(f.root, "home"), { recursive: true });
+  f.put("lines/old/a.png", "x".repeat(2 * 1048576));
+  cleanupTick({ task: f.task, env: f.env, now: NOW });
+  const run = spawnSync(process.execPath, [consolePath, "task-clean", "--approve"], { encoding: "utf8", env: f.env });
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /最近一次預覽（2026-11-12T00:00:00\.000Z）：1 個檔、2\.0 MiB/);
+  assert.match(run.stdout, /已同意自動清理/);
+  assert.ok(Number.isFinite(Date.parse(readCleanupState(f.env).approvedAt)));
+});
+
+test("引用比對容忍百分比編碼與 NFC／NFD 寫法，並看全部工作線的 md", (t) => {
+  const f = fixture(t);
+  const nfd = "截圖é.png".normalize("NFD");
+  f.put("lines/old/shots/my shot.png"); f.put(`lines/old/${nfd}`); f.put("lines/old/other.png"); f.put("lines/old/cross.png");
+  f.put("lines/fresh/report.md", "![x](shots/my%20shot.png) 與 " + "截圖é.png".normalize("NFC") + " 與 cross.png 與 %E0%A4%A bad");
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), ["lines/old/other.png"]);
+});
+
+test("過大的 md 讀不完時保守處理：該任務所有候選都保護並說明原因", (t) => {
+  const f = fixture(t);
+  f.put("lines/old/a.png");
+  f.put("lines/fresh/huge.md", "x".repeat(4 * 1048576 + 1));
+  const plan = planTaskClean({ dir: f.task, now: NOW });
+  assert.deepEqual(rels(plan), []);
+  assert.match(plan.protectedSkipped.find((p) => p.rel === "lines/old/a.png").why, /過大/);
+});
+
+test("--approve 等不到狀態鎖時印中文訊息、不丟例外，也沒有寫入同意", async (t) => {
+  const { taskCleanCommand } = await import("../skills/worktree-console/scripts/task-clean-cli.mjs");
+  const { holdFile } = await import("../skills/worktree-console/scripts/task-store.mjs");
+  const { readCleanupState } = await import("../skills/worktree-console/scripts/task-clean-schedule.mjs");
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, "home"), { recursive: true });
+  const release = holdFile(path.join(f.root, "home", "cleanup-state.json.lock"));
+  const out = [];
+  try {
+    assert.equal(taskCleanCommand({ approve: true }, { out: (l) => out.push(l), env: { ...f.env, TASK_CLEAN_APPROVE_TRIES: "1" } }), 1);
+  } finally { release(); }
+  assert.ok(out.includes("清理正在進行，稍後再按一次"));
+  assert.equal(readCleanupState(f.env).approved, undefined);
+});

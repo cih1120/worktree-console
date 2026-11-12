@@ -1,0 +1,48 @@
+import { readCommanderScope } from "./commander-scope.mjs";
+import { approveCleanup, readCleanupState } from "./task-clean-schedule.mjs";
+import { applyClean, mib, planOwnClean, planTaskClean, renderPlan, restoreClean } from "./task-clean.mjs";
+
+export function taskCleanCommand(values, { out = (line) => console.log(line), env = process.env } = {}) {
+  if (values.restore) {
+    const result = restoreClean(values.restore, { env });
+    result.lines.forEach(out);
+    return result.ok ? 0 : 1;
+  }
+  if (values.approve) {
+    const preview = readCleanupState(env).lastPreview;
+    try { approveCleanup({ env, tries: Number(env.TASK_CLEAN_APPROVE_TRIES) || 40 }); }
+    catch (error) {
+      if (error.code !== "LOCKED") throw error;
+      out("清理正在進行，稍後再按一次");
+      return 1;
+    }
+    out(preview
+      ? `最近一次預覽（${preview.at}）：${preview.files} 個檔、${mib(preview.bytes)}；同意後每次實際清的以當時重新規劃為準。`
+      : "還沒有預覽紀錄：先跑 console.mjs task-clean 看內容，再決定是否同意。");
+    out("已同意自動清理：watcher 之後每 7 天把符合規則的檔案搬到垃圾桶，並回報清單編號。");
+    return 0;
+  }
+  if (values.own) {
+    const plan = planOwnClean({ env });
+    if (values.yes) return execute(plan, out, env);
+    if (values.json) out(JSON.stringify(plan, null, 2));
+    else renderPlan(plan, { hint: "確認後執行：console.mjs task-clean --own --yes" }).forEach(out);
+    return 0;
+  }
+  const dir = values.dir ?? readCommanderScope().task;
+  if (!dir) { out("拒絕清理：沒有給 --dir，也無法解析目前綁定的任務。"); return 1; }
+  const plan = planTaskClean({ dir });
+  if (values.yes && !plan.unsupported) return execute(plan, out, env);
+  if (values.json) out(JSON.stringify(plan, null, 2));
+  else renderPlan(plan).forEach(out);
+  return plan.unsupported ? 1 : 0;
+}
+
+export function execute(plan, out, env) {
+  if (!plan.candidates.length && !plan.audit) { out("沒有需要清理的檔案。"); return 0; }
+  const result = applyClean(plan, { env });
+  out(`已搬到垃圾桶：${result.files} 個檔、${mib(result.bytes)}（${result.trashRoot}）`);
+  out(`清單編號 ${result.id}；還原：console.mjs task-clean --restore ${result.id}`);
+  result.failed.forEach((f) => out(`沒搬成功：${f.from}（${f.why}）`));
+  return result.failed.length ? 1 : 0;
+}
