@@ -74,7 +74,7 @@ are English.
 ## Takeover (fork)
 
 - `console.mjs takeover --dir <任務> [--notes] [--name] [--launch]`（`takeover.mjs`）逐步印收據、最後一行 `takeover-receipt`，可重跑：同 session＋pane 沿用代數（換 `--name` 只改名）；代數在任務交易鎖（Markdown 任務用同一種檔案鎖 `.console/takeover.lock`，`task-store.mjs` 的 `holdFile`：擁有者程序確定不在才回收，回收在該 inode 專屬仲裁下重驗身分）內取 max(分頁、筆記 README、`.console/takeovers.json`)+1；寫筆記 README 也在同一把鎖內，鎖內重讀收據與 README，已有較新代數就拒寫（沿用舊收據重跑的前任也一樣）。只改沒有其他 pane 的本分頁；前任分頁只列出，絕不關閉。
-- 綁定比對任務與 session id；「身分核對」要求登記檔、herdr agent session、本 session 三者一致，herdr 落後時送 `pane report-agent-session`（pane id 在前），仍不一致就失敗並印三個值，筆記 README 第 1、2 行只在核對通過後改（只改固定格式）。`--launch` 不寫收據、不改分頁與筆記，交給被啟動的 session 自己的 takeover。收據有「面板」一列（focus 輪詢新鮮才 ok），最後一行加 `status=complete|incomplete|failed`，結束碼不變；Claude 名稱以本 session transcript 最後一筆 custom-title 判定。`takeover --locate` 只列 README `home:` 指向 cwd 的筆記候選（registry 任務與 receipts 推得的筆記資料夾）。`console.mjs identity [--sync]` 單獨核對／修復；`checkMutation` 與總指揮動作的身分拒絕訊息附三個值。
+- 綁定比對任務與 session id；「身分核對」要求登記檔、herdr agent session、本 session 三者一致，herdr 落後時送 `pane report-agent-session`（pane id 在前），仍不一致就失敗並印三個值，筆記 README 第 1、2 行只在核對通過後改（只改固定格式）。`--launch` 不寫收據、不改分頁與筆記，交給被啟動的 session 自己的 takeover。收據有「面板」一列：takeover 在身分核對通過後，以本分頁登記檔指向任務的最新一代接手紀錄（`commanderReceipt`，前任 resume 回舊分頁不算）把本分頁登記進 `consoles.json`（`isConsoleSession` 同樣接受，board／watcher／面板輪詢都認），最多等 `TAKEOVER_PANEL_WAIT_MS`（預設 20 秒）看本分頁的面板輪詢；`console.mjs focus` 進判斷前在 `<home>/polls/<pane>` 記時間，90 秒內有輪詢但還沒畫出也算 ok，沒有輪詢就是請 Hannah `/reload-plugins`。只有 Hannah 能打的列（`/rename`、`/reload-plugins`）另列在「請 Hannah 做」區、不算進 status；最後一行 `ok=N/M hannah=K status=complete|incomplete|failed`，結束碼不變；Claude 名稱以本 session transcript 最後一筆 custom-title 判定。`takeover --locate` 只列 README `home:` 指向 cwd 的筆記候選（registry 任務與 receipts 推得的筆記資料夾）。`console.mjs identity [--sync]` 單獨核對／修復；`checkMutation` 與總指揮動作的身分拒絕訊息附三個值。
 - 測試在 `test/takeover.test.mjs`（fake herdr 的 `pane report-agent-session`，`FAKE_HERDR_STALE_SESSION` 模擬 herdr 不跟上）。
 
 ## Worker inbox (fork)
@@ -124,6 +124,11 @@ are English.
 - 有任務的 `board` 用 `task-view.mjs`：首屏顯示任務、worker 數（看板一小時以上沒改時註明幾時前改）、前三項待決定，再來是 ★ 未核對數與未歸線報告（可直接 task-ack）。依等你、等待授權、卡住、異常、工作中、閒置、未連、不明、完成／已交接排序；卡點寫明等 Hannah（`Hannah（`、`Hannah 試用／決定…`、`等 Hannah`、`pending-hannah`）才歸等你，只提到她的歸卡住。session 先依 receipt 歸線，再以 worktree 實體路徑備援；console 自己不成卡片，本視窗顯示它所在的列名，否則「總指揮」。時間是距狀態變化。每次只用已載入事實（handle、alive、狀態、報告雜湊；不額外跑 git）刷新 `.console/live-state.json`（正本任務沒有機械事實、不寫），無任務維持上游輸出。
 - 專注側欄在 `focus.taskBoard` 存在時只有「工作線」（t）與「待辦」（g）兩分頁（decisions 10-07：待決／全部／封存／閒置分頁移除），分頁列是牆面樣式：選中分頁以 │ 與 ⋄ 圍住、下緣 ┘ └ 開口，未選分頁保留同寬空格不跳動；熱鍵掛在隱藏按鈕上，標籤不畫 `t:`。開面板預設顯示工作線；卡片只讀、完成分區收合，沿用文字看板順序與共用主題。工作線的待決是 `╭ ⋄ 待決 · N` 框、區段標題是「⋄ 字樣 ╌╌╌」；數字粗、標籤淡（待決 · N、n/m 項、已完成 N 項、時間線 · N、還有 N 項）。項目樹整棵放在最急成員的狀態分區（待回答＞受阻＞待驗收＞進行＞待辦／停泊），子項以累積的 ├─／╰─ 跟在父項下、各自保留狀態符號，群組顯示整棵樹的最急狀態。待辦分頁照 round15-todo-spec §2–§4：摘要列、樹（完成子項收起只留 ✶、超過四項留需要處理的再補到三項並列「還有 N 項」）、「已完成 N 項」與「時間線 · N」（預設展開、最近 20 筆）；不加動畫。`console.mjs focus` 僅在已綁定且任務資料夾可讀時攜帶 JSON-safe `taskBoard`，與 `board` 共用模型建構及 live-state 新鮮度；無任務維持原分頁。動畫可見性與首要身分沿用上方「Theme and status icon (fork)」規則，切走、關閉或停用專注模式時停止。
 
+## Staleness (fork)
+
+- `task-staleness.mjs` 是過時判斷的唯一來源：`itemTouchedAt`（看板的「幾時前」也用它）從 committed events 推每項最後被動到的時間；`staleItems` 依序分六類（空大項、待驗收已過期、寫著在等、自己做卻停著、下一步日期已過、排隊太久；門檻 `STALE_LIMITS`），waiting／parked、有 open question 指名的待驗收、有在跑 run 的項目不算。「寫著在等」要下一步以等／待開頭或寫「等…之後再／才／繼續」；「下一步日期已過」只認日期後接前／止／再／後／起／到期。`task digest` 的 alerts 只印一行 `[過時] … → task sweep`，只有過期待驗收不再另印「[到期]」；`task sweep [--class]` 只讀、逐項印處置指令；takeover 的「過時項目」列只數本代接手紀錄之前最後被動到、且不是「排隊太久」的過時項目（排隊太久只留在 digest 與 sweep）。測試在 `test/task-staleness.test.mjs`、`test/takeover.test.mjs`。
+- watcher 逾時時 `watchVerdict`（`watch-rearm.mjs`）判定能否停：執行分頁已不在、或分頁上 agent session 的狀態＋起始時間與上一次逾時相同（沒有 agent 的 runner 分頁與總指揮自己的分頁只看在不在；讀不到任務時不覆寫）（存在 scope 的 `watch-runs.json`）的 run 不算在動，列進 idle-stop 要求當輪 abort／submit；只等 Hannah 驗收的回報不擋停止。測試在 `test/watch-rearm.test.mjs`。
+
 ## Task CLI help and lock (fork)
 
 - `console.mjs task --help`（或 `task help`、任一 `task …` 帶 `-h`）在找任務之前印 `task-help.mjs` 的指令表，未綁定也可用。
@@ -147,7 +152,7 @@ are English.
 ## Auto-handoff (fork)
 
 - 任務交棒先以 `beginSourceHandoff` 判來源角色：工作線回條或該線交棒鏈 → `worker:<線名>`，綁定本任務 → `commander`，都不是就拒絕；委任範圍只授權操作、不代表總指揮。規則在 `skills/worktree-console/references/task-state-format.md` 的 M2 段，測試在 `test/handoff-claim-role.test.mjs`。
-- 未決 claim 只能用 `task claim reconcile` 收：`--confirm` 以接手者 transcript 為證（目的 pane 不在也可），`--void` 要指名該 claim 的授權；void 後下一代須通過現任證明並記 `supersedes`。規則同在 M2 段，測試在 `test/task-claim-reconcile.test.mjs`。
+- 工作線交棒沒人接（沒記 successor 滿 6 小時）或線已關時，讀取路徑自動作廢、不需授權（`lapsedWorkerClaim`，測試在 `test/task-claim-reconcile.test.mjs`）；其餘未決 claim 只能用 `task claim reconcile` 收：`--confirm` 以接手者 transcript 為證（目的 pane 不在也可），`--void` 要指名該 claim 的授權；void 後下一代須通過現任證明並記 `supersedes`。規則同在 M2 段，測試在 `test/task-claim-reconcile.test.mjs`。
 - herdr 自動／手動交棒沿用舊 transcript 最後一筆本 session 的 `custom-title.customTitle`，缺少時讀舊 tab label，最後用「交棒接手」。尾端 `v<N>` 升一版，無版本加 ` v2`；先移除尾端 `（已交接）`，其餘文字保留。
 - 新 Claude 以 `-n` 命名；接手確認與全部來源／目的端範圍核對通過後，新 tab 用相同名稱、舊 tab 標為 `（已交接）`。舊 tab label 與改名目標由新鮮 snapshot 解析 pane 所屬 tab，不信任 `HERDR_TAB_ID`；每次改名前重新解析，只有沒有其他 pane 的專屬 tab 才改名。無法核實、共用 tab 或命名失敗只記入交棒 event 的 `namingErrors`，照常交棒。Orca 路徑暫維持原行為。
 - 三個選填設定（`hooks/handoff-config.mjs`，上游檔只留呼叫點）：`claudeArgs`／`AUTO_HANDOFF_CLAUDE_ARGS` 加進新 `claude` 的啟動參數；`afterNote` 在說明與附錄寫完後執行並可改接手指令裡的說明路徑，任何失敗退回原路徑且只記 event（`afterNote.outcome`），不擋交棒；`noteInstructions` 接在要求寫說明的那段話後。全不設時 argv、路徑、文字與加入前逐字相同；`skills/handoff/SKILL.md` 有完整說明。測試在 `test/auto-handoff-config.test.mjs`。

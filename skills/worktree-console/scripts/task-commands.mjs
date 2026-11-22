@@ -7,7 +7,7 @@ import { RECONCILE_COMMANDS } from "./task-reconcile.mjs";
 import { atomicWrite, writeIfChanged, taskPath, commitTask, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
 import { evaluateCompletion, propagateCompletion, currentReport, settleReports, superseded, isMechanicalVerifier } from "./task-completion.mjs";
 import { generateTaskViews } from "./task-generated.mjs";
-import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff, reconcileClaim } from "./task-claims.mjs";
+import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff, reconcileClaim, lapsedWorkerClaim } from "./task-claims.mjs";
 import { activeRun, launchTaskRun, RUN_START_NEXT } from "./task-runs.mjs";
 import { taskRunHost } from "./task-run-host.mjs";
 import { applyTaskOperation, checkSubmissionEvidence } from "./task-core-commands.mjs";
@@ -121,8 +121,18 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       return add(state, "decisions", { ...decision, id: data.id ?? randomUUID(), decidedAt: recordedAt(at, now), supersedes: data.supersedes ?? [], affectedItemIds: data.affectedItemIds ?? [] });
     }
     case "item add": {
-      const { allowDuplicate, ...row } = data ?? {};
+      const { allowDuplicate, group, ...row } = data ?? {};
       if (allowDuplicate !== undefined && typeof allowDuplicate !== "boolean") fail("INVALID_COMMAND", "allowDuplicate 必須是布林值");
+      // A new group and its first leaf in one transaction, so a group is never left empty by a refused leaf.
+      if (group !== undefined) {
+        if (row.kind !== "leaf") fail("INVALID_COMMAND", "group 只搭配有完成條件的小項：大項與第一個小項一起建立");
+        if (row.parentId !== undefined) fail("INVALID_COMMAND", "group 與 parentId 不可同時使用：大項只在根層");
+        const order = Math.max(-1, ...state.items.filter((item) => item.parentId === undefined).map((item) => item.order)) + 1;
+        const groupId = typedOperation(root, state, command, { kind: "group", title: text(group, "group"), nextAction: "依各小項執行", sourceRef: row.sourceRef ?? "README.md", order }, now, actor, fault).id;
+        Object.assign(row, { parentId: groupId, order: 0 });
+        if (!allowDuplicate) checkDuplicateTitle(state, row);
+        return { ...applyTaskOperation(root, state, command, row, now), groupId };
+      }
       if (!allowDuplicate) checkDuplicateTitle(state, row);
       return applyTaskOperation(root, state, command, row, now);
     }
@@ -253,6 +263,17 @@ export function executeTaskCommand(root, command, envelope = {}, options = {}) {
         const current = readTask(root, validateTaskState);
         commit(transaction(root, "run submit", { ...submission, expectedRevision: current.revision }, { ...options, recovering: true }));
       } catch (error) { collectionErrors.push(`run ${run.id}：${error.message}`); }
+    }
+    // A worker handoff nobody took over (or whose line closed) is settled here, as a run result is collected: it never
+    // waits in alerts for an authorisation Hannah has to give.
+    const opened = new Date().toISOString();
+    for (const claim of (initial.claims ?? []).filter((entry) => lapsedWorkerClaim(initial, entry, opened))) {
+      try {
+        const current = readTask(root, validateTaskState);
+        const live = current.claims.find((entry) => entry.id === claim.id);
+        if (!live || !lapsedWorkerClaim(current, live, new Date().toISOString())) continue;
+        commit(transaction(root, "claim reconcile", { commandId: `claim:${claim.id}:lapse`, expectedRevision: current.revision, actor: { host: "local", id: "task-reconcile" }, data: { id: claim.id, action: "void" } }, options));
+      } catch (error) { collectionErrors.push(`claim ${claim.id}：${error.message}`); }
     }
     const state = readTask(root, validateTaskState);
     const viewErrors = transaction(root, "read", {}, options).generate(state);

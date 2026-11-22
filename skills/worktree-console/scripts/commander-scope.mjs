@@ -33,6 +33,32 @@ export function scopePaths(env = process.env) {
   };
 }
 
+export const takeoverReceiptsFile = (task) => path.join(task, ".console", "takeovers.json");
+export function readTakeoverReceipts(task) {
+  const file = takeoverReceiptsFile(task);
+  const receipts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  if (!Array.isArray(receipts) || receipts.some((r) => !Number.isSafeInteger(r.gen) || r.gen < 1)) throw new Error("takeovers.json 格式不符");
+  return receipts;
+}
+
+/**
+ * The takeover receipt that makes this session the commander of this herdr pane: the pane's own registry entry names
+ * the task, and that task's newest takeover receipt names this session in this pane, socket and herdr session. A worker bound to
+ * the task, or a spare session sharing the pane, has none.
+ */
+export function commanderReceipt(sessionId = process.env.CLAUDE_CODE_SESSION_ID, env = process.env) {
+  const pane = env.HERDR_PANE_ID, socket = env.HERDR_SOCKET_PATH, scope = env.HERDR_SESSION ?? "";
+  if (!sessionId || env.HERDR_ENV !== "1" || !pane || !socket) return null;
+  try {
+    const own = path.join(scopePaths(env).registry, `${herdrKey([socket, scope, pane])}.json`);
+    const task = fs.realpathSync(JSON.parse(fs.readFileSync(own, "utf8")).task);
+    // Only the newest generation: a resumed predecessor in its old pane is not the commander any more.
+    const receipts = readTakeoverReceipts(task);
+    const newest = receipts.reduce((top, r) => (r.gen > (top?.gen ?? 0) ? r : top), null);
+    return newest && newest.session === sessionId && newest.pane === pane && newest.socket === socket && newest.scope === scope ? { task, gen: newest.gen } : null;
+  } catch { return null; }
+}
+
 // Receipt values are shell-like double-quoted strings, not executable shell input.
 export function parseReceipt(text) {
   const line = text.trim();
