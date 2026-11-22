@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.1
+
+- `console.mjs notify` 只把 worker 的回報存進任務收件匣，不再打字進總指揮分頁（總指揮開著選單時，回報曾落進選單的自由文字欄、蓋掉答案）；印出目前判定的總指揮，以及這個任務有沒有 watcher 在跑。
+- 交棒後的 run 異常通知（執行中斷／執行狀態未確認）同樣改寫進任務收件匣，不再打進接手分頁。
+- watcher 只在總指揮分頁停下（done／idle）時以 `[收件匣]` 轉交；總指揮在工作、開著選單或等授權時先留著，下一輪再看，不丟、照順序。
+
 ## 1.8.0
 
 - 跑過 `console.mjs takeover` 的總指揮不必再載入 worktree-console skill：takeover 身分核對通過後把本分頁登記成中控台，面板自動出現（只認最新一代接手紀錄；worker 分頁、前任 resume 回舊分頁、Orca 不會拿到）。收據把只有 Hannah 能做的列（`/rename`、`/reload-plugins`）另列「請 Hannah 做」，最後一行改為 `ok=N/M hannah=K status=…`。
