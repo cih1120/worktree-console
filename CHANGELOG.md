@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+- 跑過 `console.mjs takeover` 的總指揮不必再載入 worktree-console skill：takeover 身分核對通過後把本分頁登記成中控台，面板自動出現（只認最新一代接手紀錄；worker 分頁、前任 resume 回舊分頁、Orca 不會拿到）。收據把只有 Hannah 能做的列（`/rename`、`/reload-plugins`）另列「請 Hannah 做」，最後一行改為 `ok=N/M hannah=K status=…`。
+- `task item add` 沒帶 `--criterion` 也沒帶 `--group` 會被 `CRITERION_REQUIRED` 拒絕；新選項 `--group-title <大項>` 一個指令開大項＋第一個小項（`run start --new-item` 也可用）。沒掛大項時照樣新增，但提醒並列出未結案大項。
+- 過時判斷集中在一套規則（空大項、待驗收已過期、寫著在等、自己做卻停著、下一步日期已過、排隊太久）：digest 只印一行 `[過時] … → task sweep`；新指令 `task sweep [--class]` 唯讀、逐項列出可照打的處置指令；接手收據多一列「過時項目」（排隊太久不算）。
+- watcher 逾時時，執行分頁已不在或 agent 狀態連兩次逾時沒變的 run 不算在跑，列在 `[watch] idle-stop` 要求 abort／submit；只等 Hannah 驗收的回報不再讓 watcher 一直重掛。
+- worker 交棒認領沒人接手滿 6 小時、或工作線已關時，讀取任務時自動作廢，不需授權；已記下接手者的認領與總指揮鏈不變。
+
 ## 1.7.1
 
 - `console.mjs task-clean --dir <狀態資料夾>` 會自動反查對應的筆記資料夾並在預覽寫出掃了哪個；找不到或有多個時明說並列候選，不再默默印「沒有需要清理」。
