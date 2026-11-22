@@ -2,14 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { herdr } from "../../../hooks/auto-handoff.mjs";
-import { scopePaths, taskIdentity } from "./commander-scope.mjs";
+import { processStamp, scopePaths, scopeStatePath, taskIdentity } from "./commander-scope.mjs";
 import { taskFolderReason } from "./task-home.mjs";
 import { holdFile } from "./task-store.mjs";
-import { isConsole } from "./lib.mjs";
-import { coldMinutes, received } from "./cache-idle.mjs";
+import { consoleHome, isConsole } from "./lib.mjs";
+import { received } from "./cache-idle.mjs";
 
-// A worker's report is written into the task before anyone tries to deliver it, so a stale pane id,
-// a commander stuck in a menu or a handoff in progress can delay it but never lose it.
+// A worker's report lives in the task until the commander's watcher hands it over, so a stale pane id,
+// a commander in a menu or a handoff in progress can delay it but never lose it.
 const inboxDir = (task) => path.join(task, ".console", "inbox");
 const real = (file) => { try { return fs.realpathSync(file); } catch { return null; } };
 
@@ -29,7 +29,6 @@ export function pendingInbox(task) {
 
 // Whoever holds `<id>.sending` is the only one who may send the message or rewrite its file. The claim is the task
 // transaction lock's kind: a sender releases only its own, and one is taken over only once its process is gone.
-export const SEND_TIMEOUT_MS = 20_000;
 export function claimMessage(task, id, fault) {
   let release;
   try { release = holdFile(path.join(inboxDir(task), `${id}.sending`), { fault }); }
@@ -110,21 +109,39 @@ export function currentCommanderPane(task, env = process.env) {
   const candidates = consoles.length ? consoles : live;
   const chosen = newestTakeover(root, live) ?? (candidates.length === 1 ? candidates[0] : null);
   if (!chosen) return { reason: `這個任務有 ${candidates.length} 個總指揮分頁，無法判斷送給誰` };
-  return { pane: chosen.handle, session: chosen.session_id };
+  return { pane: chosen.handle, session: chosen.session_id, task: chosen.task };
 }
 
-const ACK_STEP_MS = 250;
-function awaitReceipt(session, text, env) {
-  const wait = Number(env.NOTIFY_ACK_MS);
-  const deadline = Date.now() + (Number.isFinite(wait) && wait >= 0 ? wait : 8000);
-  for (;;) {
-    if (received(session, text, env)) return true;
-    if (Date.now() >= deadline) return false;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ACK_STEP_MS);
-  }
+// A worker's report waits while the commander's pane is working, in a menu or a permission prompt (blocked), or unreadable
+// (anomaly). With no agent to read at all there is no pane to protect, and the report is handed over.
+const FREE_STATES = new Set(["done", "idle"]);
+export function inboxHold(manager, handle) {
+  if (!handle) return null;
+  const state = manager.agentOf?.(handle)?.state;
+  return state && !FREE_STATES.has(state) ? state : null;
 }
 
-/** `console.mjs notify`: store first, then deliver once; only an explicit `--id` makes a resend the same message. */
+// Only a live watcher hands reports over; one whose pid now belongs to another process does not count.
+function watcherRunning(keys) {
+  return keys.some((key) => {
+    let lock;
+    try { lock = JSON.parse(fs.readFileSync(scopeStatePath(consoleHome(), "watcher.json", { key }), "utf8")); } catch { return false; }
+    return Number.isInteger(lock?.pid) && lock.pid > 1 && processStamp(lock.pid) === lock.stamp;
+  });
+}
+
+/** A system notice for the commander, stored like a worker's report; the same `id` stored again is the same message. Throws when it cannot be written. */
+export function storeNotice(task, { id, line, text }) {
+  fs.mkdirSync(inboxDir(task), { recursive: true });
+  const release = claimMessage(task, id);
+  if (!release) return;
+  try {
+    const file = path.join(inboxDir(task), `${id}.json`);
+    if (!readMessage(file)) writeAtomic(file, { id, line, text, report: null, from: { pane: null, session: null }, createdAt: new Date().toISOString(), delivered: null });
+  } finally { release(); }
+}
+
+/** `console.mjs notify`: only stores the report; the commander's watcher hands it over once that pane is idle. Only an explicit `--id` makes a resend the same message. */
 export function notify({ dir, line, text, report, id }, env = process.env) {
   // A notes folder whose README points at the state folder stands for that state folder.
   const task = dir ? real(taskIdentity(real(dir) ?? dir, env)) : null;
@@ -138,15 +155,15 @@ export function notify({ dir, line, text, report, id }, env = process.env) {
     fs.mkdirSync(inboxDir(task), { recursive: true });
   } catch (error) { console.log(`notify 失敗：寫不進任務收件匣（${error.message}）`); return 1; }
   const release = claimMessage(task, messageId);
-  if (!release) { console.log("這則回報正在送出，已在任務收件匣，不重送"); return 0; }
+  if (!release) { console.log("這則回報正在處理，已在任務收件匣，不重送"); return 0; }
   try {
     let message = readMessage(file);
     if (message?.delivered) { console.log(`已送達過（${message.delivered.at}，${message.delivered.pane ?? message.delivered.via}）`); return 0; }
     try {
-      message ??= { id: messageId, line, text, report: report ?? null, from: { pane: env.HERDR_PANE_ID ?? null, session: env.CLAUDE_CODE_SESSION_ID ?? null }, createdAt: new Date().toISOString(), delivered: null, attempts: [] };
+      message ??= { id: messageId, line, text, report: report ?? null, from: { pane: env.HERDR_PANE_ID ?? null, session: env.CLAUDE_CODE_SESSION_ID ?? null }, createdAt: new Date().toISOString(), delivered: null };
       writeAtomic(file, message);
     } catch (error) { console.log(`notify 失敗：寫不進任務收件匣（${error.message}）`); return 1; }
-    // Once typed in, a rerun only confirms: the first prompt may still be queued, and the watcher hands over the rest.
+    // Typed in by a version that still prompted the commander: a rerun only confirms, and the watcher hands over the rest.
     if (message.submitted) {
       if (received(message.submitted.session, messageText(message), env)) {
         markDelivered(task, messageId, { pane: message.submitted.pane, via: "prompt" });
@@ -155,26 +172,9 @@ export function notify({ dir, line, text, report, id }, env = process.env) {
       return 0;
     }
     const target = currentCommanderPane(task, env);
-    const cold = target.pane ? coldMinutes(target.session, Date.now(), env) : null;
-    if (cold != null) {
-      writeAtomic(file, { ...message, attempts: [...message.attempts, { at: new Date().toISOString(), reason: `cold:${cold}` }] });
-      console.log(`沒有直接送：總指揮已閒置 ${cold} 分鐘，快取多半過期（直接送會被擋下或整段重讀）。已存進任務收件匣，由它的 watcher 轉交；急的話請 Hannah 決定要不要叫醒它`);
-      return 0;
-    }
-    const sent = target.pane ? herdr(["agent", "prompt", target.pane, messageText(message)], { timeout: SEND_TIMEOUT_MS }) : null;
-    if (sent?.ok) {
-      // Accepted by herdr is not taken in by the session: a prompt hook can still refuse it.
-      const submitted = { at: new Date().toISOString(), pane: target.pane, session: target.session };
-      writeAtomic(file, { ...message, submitted });
-      if (awaitReceipt(target.session, messageText(message), env)) {
-        markDelivered(task, messageId, { pane: target.pane, via: "prompt" });
-        console.log(`已送達總指揮（${target.pane}）`);
-      } else console.log(`已送進總指揮分頁（${target.pane}），但還沒看到它收下（可能被擋下）；留在任務收件匣，watcher 會確認或轉交`);
-      return 0;
-    }
-    const why = target.reason ?? sent?.error?.code ?? "送出失敗";
-    writeAtomic(file, { ...message, attempts: [...message.attempts, { at: new Date().toISOString(), reason: why }] });
-    console.log(`已存進任務收件匣，總指揮的 watcher 會轉交（${why}）`);
+    const who = target.pane ? `目前判定的總指揮 ${target.pane}` : `目前找不到總指揮：${target.reason}`;
+    const watching = watcherRunning([...new Set([target.task, target.task && real(target.task), task].filter(Boolean))]);
+    console.log(`已存進任務收件匣（${who}）；不會打進總指揮分頁。${watching ? "這個任務的 watcher 在跑，總指揮閒置時轉交" : "這個任務現在沒有 watcher 在跑，要等總指揮重新掛上 watcher 才會轉交"}`);
     return 0;
   } finally { release(); }
 }
