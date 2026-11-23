@@ -100,7 +100,7 @@ During an interview the new session reads your `## 需求訪談` section, asks y
 ### 三步開始待辦線圖
 
 1. 說「啟用待辦線圖」：agent 執行 `console.mjs task-mode enable --todo-graph`。
-2. 說「建立登入改善任務：整理錯誤訊息、修正重複送出」：agent 用 `task-new` 與 `task item add` 建立有完成條件的待辦，回傳實際位置。
+2. 說「建立登入改善任務：整理錯誤訊息、修正重複送出」：agent 用 `task-new` 與 `task item add` 建立大項與底下有完成條件的待辦，回傳實際位置。
 3. 說「看待辦」：`task-todos` 顯示文字階層、`0/2` 與已提交事件時間線。
 
 不需要 Herdr pane、commander registry 或手改 JSON。README 只放目的、範圍、spec；`task-state.json` 是正本，`board.md` 是生成離線快照。

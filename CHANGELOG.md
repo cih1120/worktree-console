@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.2
+
+- 小項一定掛在大項底下：`task item add`／`run start --new-item` 沒帶 `--parent` 或 `--group-title`、或把小項移到根層，會被 `GROUP_REQUIRED` 拒絕並列出未結案大項與 `--group-title` 寫法；回答題目建立的小項放進該題所屬大項，否則放進唯一的「未分組」大項。新指令 `task item regroup` 一次性把舊的根層小項依工作線、開頭【…】標籤、未分組歸位（預設預覽，`--yes` 才寫）。
+- 自動交棒門檻改為 `min(比例 × 視窗, 250k tokens)`；用量提示與交棒說明寫出門檻 tokens。
+- worktree-console 的 watcher（`watch.mjs`）不再算背景工作、不延後交棒；預設逾時改為 50 分鐘。
+
 ## 1.8.1
 
 - `console.mjs notify` 只把 worker 的回報存進任務收件匣，不再打字進總指揮分頁（總指揮開著選單時，回報曾落進選單的自由文字欄、蓋掉答案）；印出目前判定的總指揮，以及這個任務有沒有 watcher 在跑。
