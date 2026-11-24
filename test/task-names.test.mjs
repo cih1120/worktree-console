@@ -14,15 +14,17 @@ state: STATE
 |---|---|
 | 8728／!177 | API client 與命名規則／它的 MR |
 | 7130／後端 !2582 | 準備 API [BE] |
+| 7583／7584 MR | 掃碼入口（branch 10-28 已推；MR 開向母票） |
+| 原型 v34 | 管理端原型第三十四版 |
 | \`SARA-12\` | 登入頁 |
 
 ## 其他
 | 9999 | 不在表內 |
 `;
 
-test("名稱對照表：一列多個代號都拿整列名稱，表格結束就停", () => {
+test("名稱對照表：只有長得像代號的才算代號，一列多個都拿整列名稱（括號前），表格結束就停", () => {
   const names = parseNameTable(README);
-  assert.deepEqual([...names], [["8728", "API client 與命名規則／它的 MR"], ["!177", "API client 與命名規則／它的 MR"], ["7130", "準備 API [BE]"], ["!2582", "準備 API [BE]"], ["SARA-12", "登入頁"]]);
+  assert.deepEqual([...names], [["8728", "API client 與命名規則／它的 MR"], ["!177", "API client 與命名規則／它的 MR"], ["7130", "準備 API [BE]"], ["!2582", "準備 API [BE]"], ["7583", "掃碼入口"], ["7584", "掃碼入口"], ["SARA-12", "登入頁"]]);
   assert.equal(parseNameTable("# 沒有表").size, 0);
 });
 
