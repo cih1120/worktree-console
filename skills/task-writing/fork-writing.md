@@ -32,6 +32,9 @@ An item without an external wait has no waitingOn; omit it.
 ## Names and identity
 
 - Put the plain name first; show an identifier only as a suffix: 名稱（ID）.
+- A title says what the work is; versions, dates and tab codes belong in the report, not the title. Every ticket/MR id you write gets a row in the notes README's 「## 名稱對照」; the panel then shows it as 名稱（ID）.
+- A dispatch that does an item's work is called as `TASK_ITEM=<item id> dispatch.sh <role> <brief> --result </absolute/file>`; its start and hand-in are recorded for you, and the hand-in waits in review for 總指揮. Close it with `report accept --by commander` when you verify it; when Hannah must verify, submit the real report with `report submit --reviewer Hannah` (it replaces the dispatch's).
+- A new round of the same work starts with `item add --group-title <新一輪> --continues <舊大項>`; the old round's pending reviews fold into it.
 - Store names and identifiers separately. Parentheses count when rendered.
 - Reuse the line label in board rows, tabs, sessions, and dispatch labels.
 - Tab/session: 線名｜角色 vN. Generation belongs to the session, not the line.

@@ -12,7 +12,10 @@ import { activeRun, launchTaskRun, RUN_START_NEXT } from "./task-runs.mjs";
 import { taskRunHost } from "./task-run-host.mjs";
 import { applyTaskOperation, checkSubmissionEvidence } from "./task-core-commands.mjs";
 import { validateTaskState, DISPLAY_LIMITS } from "./task-schema.mjs";
-import { FORK_FLAG_OPTIONS, FORK_COMMANDS, answerGroup, groupRequired, regroupPlan, lineBlockers, forkOperation, bindItemLine, forkFlagEnvelope, recordedAt, checkOutcome, reviewerRole, reviewOf, checkDuplicateTitle, fitDisplay, pruneFullText } from "./task-fork-commands.mjs";
+import { nameTableFor, unknownCodes } from "./task-names.mjs";
+import { acceptableUnder, commanderVerified } from "./task-accept.mjs";
+import { effectiveLineId } from "./task-fork-lines.mjs";
+import { FORK_FLAG_OPTIONS, FORK_COMMANDS, answerGroup, groupRequired, regroupPlan, supersedePlan, validateSupersedeSources, lineBlockers, forkOperation, bindItemLine, forkFlagEnvelope, recordedAt, checkOutcome, reviewerRole, reviewOf, checkDuplicateTitle, fitDisplay, putDisplay, pruneFullText } from "./task-fork-commands.mjs";
 
 const text = (value, name) => {
   if (typeof value !== "string" || !value.trim()) fail("INVALID_COMMAND", `${name} 必須是非空字串`);
@@ -41,6 +44,27 @@ function canonical(value) {
 function requestHash(command, envelope) {
   return createHash("sha256").update(JSON.stringify(canonical({ command, actor: envelope.actor, data: envelope.data }))).digest("hex");
 }
+const DISPATCH_REVIEW_MS = 86_400_000;
+// The hook records the start after the Bash call returns, so a dispatch that refused at once wrote its result first; a foreground
+// call can run up to the Bash tool's 10 minutes. A result this much older than the recorded start still belongs to the run.
+const DISPATCH_WINDOW_MS = 11 * 60_000;
+/**
+ * The hand-in a dispatch run's tool already wrote, as a `run submit` envelope, or null while there is none. Fields only: the
+ * file names this run's item (taskItem, written by the dispatch tool on every result) and was written no earlier than the run's
+ * window. `ok` is success; every other final status is a failed outcome the commander must look at.
+ */
+export function dispatchResult(run, now = Date.now()) {
+  if (!run.resultFile) return null;
+  let stat;
+  try { stat = fs.statSync(run.resultFile); } catch { return null; }
+  if (stat.mtimeMs < Date.parse(run.startedAt) - DISPATCH_WINDOW_MS) return null;
+  let result;
+  try { result = JSON.parse(fs.readFileSync(run.resultFile, "utf8")); } catch { return null; }
+  if (typeof result?.status !== "string" || result.taskItem !== run.itemId) return null;
+  return { commandId: `dispatch-result:${run.id}`, actor: run.executor, data: { id: run.id, outcome: result.status === "ok" ? "success" : "failed",
+    summary: `外派 ${result.status}${result.model ? `（${result.model}）` : ""}`, evidence: [run.resultFile],
+    review: { reviewer: "總指揮", revisitAt: new Date(now + DISPATCH_REVIEW_MS).toISOString(), nextAction: "核對外派結果" } } };
+}
 function durableResult(root, run) {
   const file = taskPath(root, `runs/${run.id}/result.json`);
   if (!fs.existsSync(file)) return null;
@@ -63,7 +87,7 @@ function fitFields(source, fields) {
   }
   return { fitted, full };
 }
-const ITEM_TEXT = [["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]];
+const ITEM_TEXT = [["title", DISPLAY_LIMITS.title], ["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]];
 function fitInput(command, data) {
   const none = { data, place: () => {} };
   if (!data || typeof data !== "object" || Array.isArray(data)) return none;
@@ -72,16 +96,38 @@ function fitInput(command, data) {
     if (row) Object.assign(row, full);
   };
   switch (command) {
-    case "item add": { const { fitted, full } = fitFields(data, ITEM_TEXT); return { data: fitted, place: onto("items", (result) => result.id, full) }; }
+    case "item add": {
+      const { fitted, full } = fitFields(data, ITEM_TEXT);
+      const groupFit = fitDisplay(data.group, DISPLAY_LIMITS.title);
+      fitted.group = groupFit.shown;
+      return { data: fitted, place(state, result) {
+        if (Object.keys(full).length) { const row = state.items.find((entry) => entry.id === result.id); if (row) Object.assign(row, full); }
+        if (groupFit.full !== undefined) { const row = state.items.find((entry) => entry.id === result.groupId); if (row) row.titleFull = groupFit.full; }
+      } };
+    }
     case "item update": {
       if (!data.changes || typeof data.changes !== "object") return none;
       const { fitted, full } = fitFields(data.changes, ITEM_TEXT);
       return { data: { ...data, changes: fitted }, place: onto("items", () => data.id, full) };
     }
     case "run start": {
-      const { fitted, full } = fitFields(data, [["next", DISPLAY_LIMITS.nextAction]]);
-      return { data: fitted, place: onto("items", (result) => result.itemId ?? data.itemId, full.nextFull === undefined ? {} : { nextActionFull: full.nextFull }) };
+      const { fitted, full } = fitFields(data, [["next", DISPLAY_LIMITS.nextAction], ["label", DISPLAY_LIMITS.label]]);
+      let newItemTitle = {}, newGroupTitle;
+      if (data.newItem) {
+        const fittedItem = fitFields(data.newItem, ITEM_TEXT);
+        fitted.newItem = fittedItem.fitted; newItemTitle = fittedItem.full;
+        const groupFit = fitDisplay(data.newItem.group, DISPLAY_LIMITS.title);
+        fitted.newItem.group = groupFit.shown; newGroupTitle = groupFit.full;
+      }
+      return { data: fitted, place(state, result) {
+        const item = state.items.find((entry) => entry.id === (result.itemId ?? data.itemId));
+        if (item && full.nextFull !== undefined) item.nextActionFull = full.nextFull;
+        if (item && Object.keys(newItemTitle).length) Object.assign(item, newItemTitle);
+        if (item && newGroupTitle !== undefined) { const group = state.items.find((entry) => entry.id === item.parentId); if (group) group.titleFull = newGroupTitle; }
+        if (full.labelFull !== undefined) { const run = state.runs.find((entry) => entry.id === result.id); if (run) run.labelFull = full.labelFull; }
+      } };
     }
+    case "line add": { const { fitted, full } = fitFields(data, [["label", DISPLAY_LIMITS.label]]); return { data: fitted, place: onto("lines", (result) => result.id, full) }; }
     case "run submit":
     case "report submit": { const { fitted, full } = fitFields(data, [["summary", DISPLAY_LIMITS.summary]]); return { data: fitted, place: onto("reports", (result) => result.id, full) }; }
     default: return none;
@@ -96,6 +142,34 @@ function typedOperation(root, state, command, data, now, actor, fault, submissio
   const result = applyTyped(root, state, command, input.data, now, actor, fault, submission, recovering);
   input.place(state, result);
   return result;
+}
+function applySupersede(root, state, plan, now) {
+  const destination = find(state, "items", plan.destination.id);
+  const sourceInfo = plan.sources.map((id) => find(state, "items", id));
+  const moved = [], merged = [];
+  for (const row of plan.rows) {
+    const order = Math.max(-1, ...state.items.filter((item) => item.parentId === destination.id).map((item) => item.order)) + 1;
+    // A leaf that inherited its line from the old group keeps it explicitly, so the move never drops it off the line.
+    const leaf = find(state, "items", row.id);
+    if (leaf.lineId === undefined) { const line = effectiveLineId(state, leaf); if (line) leaf.lineId = line; }
+    applyTaskOperation(root, state, "item move", { id: row.id, parentId: destination.id, order }, now);
+    if (row.verdict === "merge") {
+      applyTaskOperation(root, state, "item cancel", { id: row.id, reason: `併入「${destination.titleFull ?? destination.title}」` }, now);
+      const item = find(state, "items", row.id);
+      item.merged = { into: destination.id, from: row.groupId, fromTitle: row.groupTitle, at: now };
+      merged.push(row.id);
+    } else moved.push(row.id);
+  }
+  propagateCompletion(state);
+  const cancelledGroups = [];
+  for (const group of sourceInfo) {
+    if (!state.items.some((item) => item.parentId === group.id && !["done", "cancelled"].includes(item.status))) {
+      applyTaskOperation(root, state, "item cancel", { id: group.id, reason: `併入「${destination.titleFull ?? destination.title}」` }, now);
+      group.merged = { into: destination.id, from: group.id, fromTitle: group.titleFull ?? group.title, at: now };
+      cancelledGroups.push(group.id);
+    }
+  }
+  return { merged, moved, cancelledGroups };
 }
 function applyTyped(root, state, command, data, now, actor, fault, submission, recovering) {
   switch (command) {
@@ -125,7 +199,10 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       return add(state, "decisions", { ...decision, id: data.id ?? randomUUID(), decidedAt: recordedAt(at, now), supersedes: data.supersedes ?? [], affectedItemIds: data.affectedItemIds ?? [] });
     }
     case "item add": {
-      const { allowDuplicate, group, ...row } = data ?? {};
+      const { allowDuplicate, group, continues = [], ...row } = data ?? {};
+      if (!Array.isArray(continues)) fail("INVALID_COMMAND", "continues 必須是來源大項 ID 陣列");
+      if (continues.length && group === undefined) fail("INVALID_COMMAND", "--continues 必須搭配 --group-title");
+      if (continues.length) validateSupersedeSources(state, continues);
       if (allowDuplicate !== undefined && typeof allowDuplicate !== "boolean") fail("INVALID_COMMAND", "allowDuplicate 必須是布林值");
       // A new group and its first leaf in one transaction, so a group is never left empty by a refused leaf.
       if (group !== undefined) {
@@ -135,7 +212,10 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
         const groupId = typedOperation(root, state, command, { kind: "group", title: text(group, "group"), nextAction: "依各小項執行", sourceRef: row.sourceRef ?? "README.md", order }, now, actor, fault).id;
         Object.assign(row, { parentId: groupId, order: 0 });
         if (!allowDuplicate) checkDuplicateTitle(state, row);
-        return { ...applyTaskOperation(root, state, command, row, now), groupId };
+        const created = applyTaskOperation(root, state, command, row, now);
+        if (!continues.length) return { ...created, groupId };
+        const result = applySupersede(root, state, supersedePlan(state, { from: continues, into: groupId }), now);
+        return { ...created, groupId, superseded: result };
       }
       if (row.kind === "leaf" && row.parentId === undefined) groupRequired(state, command);
       if (!allowDuplicate) checkDuplicateTitle(state, row);
@@ -159,11 +239,43 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       }
       return { moved, groups: [...created.values()] };
     }
+    case "item close": {
+      keys(data, ["id", "evidence", "summary"]);
+      const item = find(state, "items", text(data.id, "id"));
+      const refuse = (why, next = "") => fail("CLOSE_NEEDS_REVIEW", `${why}，不能一道指令結案${next ? `；${next}` : ""}`);
+      if (item.kind !== "leaf") refuse("只有小項可以結案");
+      if (["done", "cancelled"].includes(item.status)) refuse(`這項已經是 ${item.status}`);
+      if (item.status === "review") refuse("這項已在待驗收", "總指揮驗的用 task report accept --by commander");
+      if (state.runs.some((run) => run.itemId === item.id && activeRun(run))) refuse("這項還有在跑的外派", "等外派交件或 run abort 之後再收");
+      if (!commanderVerified(item)) refuse("這項的完成條件不是由總指揮驗（verifier 不是 commander）", `請交報告：task report submit --item ${item.id} --evidence <報告> --reviewer Hannah --summary <結果>`);
+      const link = text(data.evidence, "evidence").trim();
+      const pathOk = link.startsWith("/") && link !== "/" && fs.existsSync(link) && fs.statSync(link).isFile();
+      if (!/^[0-9a-f]{7,40}$/.test(link) && !/^https?:\/\/\S+$/.test(link) && !pathOk) fail("INVALID_COMMAND", "--evidence 要是 commit（7–40 位十六進位）、http(s) 網址，或存在的檔案絕對路徑");
+      const submitted = applyTaskOperation(root, state, "report submit", { itemId: item.id, outcome: "success", evidence: [link],
+        review: { reviewer: "總指揮", revisitAt: new Date(Date.parse(now) + 86_400_000).toISOString(), nextAction: "核對完成證據" } }, now);
+      const report = find(state, "reports", submitted.id);
+      if (data.summary !== undefined) putDisplay(report, "summary", text(data.summary, "summary"), DISPLAY_LIMITS.summary);
+      applyTaskOperation(root, state, "report accept", { id: report.id, by: "總指揮" }, now);
+      report.ack = true;
+      delete item.revisitAt;
+      return { id: item.id, reportId: report.id, status: item.status };
+    }
+    case "item supersede": {
+      keys(data, ["from", "into", "merge", "move"]);
+      const plan = supersedePlan(state, data);
+      return applySupersede(root, state, plan, now);
+    }
     case "run start": {
-      keys(data, ["id", "itemId", "newItem", "executor", "mode", "owner", "hostIds", "launch", "label", "next"]);
+      keys(data, ["id", "itemId", "newItem", "executor", "mode", "owner", "hostIds", "launch", "label", "next", "resultFile"]);
+      // A dispatch run names the result file its tool will write; reading the task collects it (dispatchResult below).
+      if (data.resultFile !== undefined && (typeof data.resultFile !== "string" || !data.resultFile.startsWith("/"))) fail("INVALID_COMMAND", "resultFile 必須是絕對路徑");
       if (data.newItem !== undefined && data.itemId !== undefined) fail("INVALID_COMMAND", "newItem 與 itemId 不可同時使用");
       // Adding the leaf here keeps add and start one transaction: a refused start leaves no item behind.
-      const newItemId = data.newItem === undefined ? undefined : typedOperation(root, state, "item add", data.newItem, now, actor, fault).id;
+      const { continues = [], ...newItemData } = data.newItem ?? {};
+      if (!Array.isArray(continues)) fail("INVALID_COMMAND", "continues 必須是來源大項 ID 陣列");
+      if (continues.length && newItemData.group === undefined) fail("INVALID_COMMAND", "--continues 必須搭配 --group-title");
+      if (continues.length) validateSupersedeSources(state, continues);
+      const newItemId = data.newItem === undefined ? undefined : typedOperation(root, state, "item add", newItemData, now, actor, fault).id;
       const item = find(state, "items", newItemId ?? data.itemId);
       if (item.kind !== "leaf" || ["done", "cancelled", "review"].includes(item.status)) fail("RUN_STATE", "只有未完成小項可啟動 run");
       if (state.runs.some((run) => run.itemId === item.id && run.attemptId === item.attemptId && activeRun(run))) fail("RUN_ACTIVE", "目前 attempt 已有未收回 run");
@@ -185,7 +297,8 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       delete item.selfStarted;
       checked(state, validateTaskState);
       atomicWrite(taskPath(root, `runs/${run.id}/request.json`, true), JSON.stringify(run, null, 2) + "\n", fault);
-      return { id: run.id, attemptId: run.attemptId, specRevision: run.specRevision, ...(newItemId ? { itemId: newItemId } : {}) };
+      const supersededResult = continues.length ? applySupersede(root, state, supersedePlan(state, { from: continues, into: item.parentId }), now) : undefined;
+      return { id: run.id, attemptId: run.attemptId, specRevision: run.specRevision, ...(newItemId ? { itemId: newItemId } : {}), ...(supersededResult ? { superseded: supersededResult } : {}) };
     }
     case "run submit": {
       keys(data, ["id", "reportId", "outcome", "summary", "evidence", "review"]);
@@ -224,10 +337,29 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
     case "claim reconcile": return reconcileClaim(state, data, now, actor);
     case "report accept":
     case "report reject": {
-      const report = find(state, "reports", data?.id);
-      const review = state.items.find((item) => item.id === report.itemId)?.review;
+      const { via, round, expect, ...rest } = data ?? {};
+      if (via !== undefined && via !== "panel") fail("INVALID_COMMAND", "--via 只接受 panel（Hannah 在面板上按的）");
+      // A whole round in one transaction: every report under the group the reviewer can accept now, all or nothing.
+      if (round !== undefined) {
+        keys(data, ["round", "by", "via", "expect"]);
+        const by = reviewerRole(rest.by) ?? text(rest.by, "by");
+        const group = find(state, "items", text(round, "round"));
+        const reports = acceptableUnder(state, group.id, by);
+        if (!reports.length) fail("NOTHING_TO_ACCEPT", `「${group.titleFull ?? group.title}」底下沒有等 ${by} 驗收的報告`);
+        // What was on screen when she pressed: a report that arrived since is never accepted in her name.
+        if (data.expect !== undefined && [...reports.map((entry) => entry.reportId)].sort().join() !== [...data.expect].sort().join()) fail("ROUND_CHANGED", "這一輪的待驗收報告已經變了，沒有寫入；看過新的再按");
+        const accepted = reports.map(({ reportId }) => applyTyped(root, state, command, { id: reportId, by, ...(via !== undefined ? { via } : {}) }, now, actor, fault, submission, recovering).id);
+        return { id: group.id, accepted };
+      }
+      const report = find(state, "reports", rest.id);
+      const item = state.items.find((entry) => entry.id === report.itemId);
+      const review = item?.review;
+      const copied = review?.revisitAt;
       if (reviewerRole(review?.reviewer)) review.reviewer = reviewerRole(review.reviewer);
-      const result = applyTaskOperation(root, state, command, { ...data, by: reviewerRole(data.by) ?? data.by }, now);
+      const result = applyTaskOperation(root, state, command, { ...rest, by: reviewerRole(rest.by) ?? rest.by }, now);
+      // The review's revisit time was copied onto the item; once the review is over it is not the item's own any more.
+      if (item && copied !== undefined && item.revisitAt === copied) delete item.revisitAt;
+      if (via !== undefined) report.acceptance.via = via;
       report.ack = true;
       return result;
     }
@@ -244,7 +376,14 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       if (command === "item update" && data?.changes && "lineId" in data.changes) return bindItemLine(root, state, data, now);
       if (command === "item move" && data?.parentId === null && state.items.find((item) => item.id === data.id)?.kind === "leaf") groupRequired(state, command);
       if (command === "item reopen" && data.attemptId && state.runs.some((run) => run.itemId === data.id && run.attemptId === data.attemptId)) fail("REUSED_ATTEMPT", "重開不可重用 attempt");
-      return applyTaskOperation(root, state, command, data, now);
+      const copied = command === "item reopen" ? state.items.find((item) => item.id === data?.id)?.review?.revisitAt : undefined;
+      const result = applyTaskOperation(root, state, command, data, now);
+      if (command === "item reopen") {
+        const item = find(state, "items", data.id);
+        delete item.merged;
+        if (copied !== undefined && item.revisitAt === copied) delete item.revisitAt;
+      }
+      return result;
   }
 }
 function transaction(root, command, envelope, options) {
@@ -283,7 +422,13 @@ export function executeTaskCommand(root, command, envelope = {}, options = {}) {
           if (pending.run?.id !== run.id || pending.run.itemId !== run.itemId || pending.run.attemptId !== run.attemptId || pending.run.specRevision !== run.specRevision || pending.submission?.data?.id !== run.id) fail("INVALID_RESULT", "runner 結果來源身分不符");
           submission = pending.submission;
         }
-        if (!submission) continue;
+        if (!submission) {
+          const handed = dispatchResult(run);
+          if (!handed) continue;
+          const current = readTask(root, validateTaskState);
+          commit(transaction(root, "run submit", { ...handed, expectedRevision: current.revision }, options));
+          continue;
+        }
         const current = readTask(root, validateTaskState);
         commit(transaction(root, "run submit", { ...submission, expectedRevision: current.revision }, { ...options, recovering: true }));
       } catch (error) { collectionErrors.push(`run ${run.id}：${error.message}`); }
@@ -316,13 +461,22 @@ async function runFlagCommand(root, operation, values, execute) {
 }
 // Closing a line and settling acks change what the panel shows; both preview first and write only when asked.
 const PREVIEW_COMMANDS = Object.freeze({
+  async "item supersede"({ root, values, execute }) {
+    if (values.yes || values.file) return runFlagCommand(root, "item supersede", values, execute);
+    const state = readTask(root, validateTaskState);
+    const plan = supersedePlan(state, { from: values.from ?? [], into: values.into, merge: values.merge ?? [], move: values.move ?? [] });
+    if (!plan.rows.length) { console.log("預覽（沒有寫入）：舊大項沒有未完成小項；確認後加 --yes 封存空大項。"); return 0; }
+    console.log([`預覽（沒有寫入）：${plan.rows.length} 個未完成小項移至「${plan.destination.titleFull ?? plan.destination.title}」；確認後加 --yes。`,
+      ...plan.rows.map((row) => `  ${row.id}  ${row.verdict === "merge" ? "併入" : "搬過去"} · ${row.why} · ${row.title}`)].join("\n"));
+    return 0;
+  },
   async "item regroup"({ root, values, execute }) {
     if (values.yes || values.file) return runFlagCommand(root, "item regroup", values, execute);
     const moves = regroupPlan(readTask(root, validateTaskState));
     if (!moves.length) { console.log("沒有未掛大項的未完成小項。"); return 0; }
     const by = new Map();
     for (const move of moves) by.set(move.group, [...(by.get(move.group) ?? []), move]);
-    const why = { line: "工作線", tag: "標題【】", none: "無來源" };
+    const why = { line: "工作線", none: "無工作線" };
     console.log([`預覽（沒有寫入）：${moves.length} 個未掛大項的未完成小項 → ${by.size} 個大項；確認後加 --yes。已完成與取消的不動。`,
       ...[...by].flatMap(([group, list]) => [`【${group}】${list[0].groupId ? `沿用 ${list[0].groupId}` : "新建"}（${why[list[0].source]}）· ${list.length} 項`,
         ...list.map((move) => `  ${move.id}  ${move.from}${move.title !== move.from ? ` → ${move.title}` : ""}`)])].join("\n"));
@@ -364,11 +518,21 @@ const PREVIEW_COMMANDS = Object.freeze({
     return 0;
   },
 });
+// Written text is never parsed to decide anything; an id with no row in the name table only earns a reminder.
+function codeReminder(root, data) {
+  try {
+    const parts = [data, data?.changes, data?.newItem].filter((part) => part && typeof part === "object");
+    const texts = parts.flatMap((part) => [part.title, part.nextAction, part.next, part.waitingOn, part.group, part.label]);
+    const missing = unknownCodes(texts, nameTableFor(root));
+    if (missing.length) console.error(`提醒（照樣寫入）：${missing.join("、")} 不在名稱對照表；在筆記 README 的「## 名稱對照」補一列「代號 | 名稱」，面板就會顯示成「名稱（代號）」。`);
+  } catch {}
+}
 export async function taskMain(args, options = {}) {
   return coreTaskMain("task", args, { ...options, flagEnvelope: forkFlagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS }, execute: async (root, command, envelope = {}) => {
     const result = command === "run launch"
       ? { result: await launchTaskRun(root, envelope.data.id, taskRunHost(root)), revision: readTask(root, validateTaskState).revision, viewErrors: [] }
       : executeTaskCommand(root, command, envelope);
+    if (["item add", "item update", "run start"].includes(command)) codeReminder(root, envelope.data);
     if (command === "run start" && envelope.data?.launch) {
       result.launch = await launchTaskRun(root, result.result.id, taskRunHost(root));
       result.revision = readTask(root, validateTaskState).revision;

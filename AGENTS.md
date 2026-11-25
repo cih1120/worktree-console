@@ -102,11 +102,17 @@ are English.
 - Stop：除非 `stop_hook_active`，同 session 有最後一則真人訊息（`auto-handoff.mjs` 的 `realPrompt`，背景任務通知等 `promptSource: "system"` 不算，ask-panel 共用）之後（沒有時間就用全部）的未結案動作就擋一次，列出每筆與確切 settle 指令；面板其他寫入不結案。
 - 測試在 `test/outward-check.test.mjs`（假 registry、consoles.json 與 fork 任務，不碰真的 herdr）。
 
+## Dispatch record (fork)
+
+- `hooks/dispatch-record.mjs`（第三包，2026-11-24）：總指揮下 `TASK_ITEM=<小項 id> dispatch.sh <角色> <brief> --result <檔>` 時，PostToolUse（matcher `Bash`）自動 `task run start`（executor `dispatch:<角色>`、label 角色、`resultFile` 絕對路徑）；設定 `${AUTO_HANDOFF_HOME}/config.json` 的 `dispatchRecord.enabled`（`enable|disable|status`，預設關），條件同 outward-check（herdr pane、bound commander、`taskIdentity`、有 `task-state.json`），任何失敗放行並以 additionalContext 說一句。只讀指令列上的 `TASK_ITEM`、角色與 `--result`，不讀 brief；`dispatch.sh` 前面只能是 `VAR=值`、env／nohup／time 或 shell；`--result` 含變數、`~`、引號，或相對路徑前面有 cd 時不猜，改提醒。沒帶 `TASK_ITEM` 或 `--result` 時每個 session 提醒一次、不寫任務。
+- 交件不靠 hook：`task read`（面板輪詢、digest 都會走）對有 `resultFile` 的在跑 run 呼叫 `dispatchResult`：檔案存在、修改時間不早於 run 開始前 11 分鐘（hook 在 Bash 結束後才記開始，瞬間拒絕的外派結果檔會更早寫好；前景最長 10 分鐘）、`taskItem`（claude-personal dispatch 每次寫結果檔都帶）等於 run 的小項，才以 run 的 executor 送 `run submit`（`ok` 為 success，其他狀態 failed；證據是結果檔；驗收者總指揮、下一步「核對外派結果」）。測試在 `test/dispatch-record.test.mjs`。
+
 ## Commander actions (fork)
 
 - `commander-actions.mjs` 只接受已綁定任務、registry 指向自己 pane 且 session 身分吻合的 console；worker 與未綁定 console 不顯示按鈕，指令以繁體中文拒絕。
 - `commander-ping` 沿用投遞與畫面確認，只送一次；最後模型呼叫滿 60 分鐘、狀態不明、正在執行或該 pane 有任何上游記錄時拒絕，送出前重查 `checkMutation()`。自己的每次 stop 投遞保留獨立保存，不改寫上游 kept／keptAt；明確拒送釋放保留，不明投遞保留防重送，兩者都不自動重送。快取過期後不靠重送繞過保護。
 - 面板底部的總指揮列只有四顆按鈕：寫交接文件（`commander-handoff`）、狀況與繼續（`commander-say --text status|continue`，只送白名單文字「狀況」「繼續」，沿用 Ping 的投遞：送前 `checkMutation`、這次停下只送一次、結果不明不重送、明確拒送可再按；**不套用** Ping 的「快取已過期」拒絕（`sayBlocked` 只看這次停下是否已送出與 scope 原因），這是刻意保留：狀況與繼續是人對總指揮說話，快取冷了照送、由人承擔重讀成本）、照推薦（`commander-recommend --id <題>`，只在第一個待決題的建議剛好是它自己的選項時才出現，答案取自該題的建議、不編造，題目與送前身分重查不符就拒絕，再呼叫既有的 `task question answer --dir`）。Pin 與 Ping 沒有按鈕，`commander-pin`／`commander-ping` 指令與 watcher 邏輯照舊。
+- 面板驗收（第二包，2026-11-24 Hannah「要，含整輪驗收」）：待辦分頁選中大項時，總指揮面板才多一列按鈕：底下只有一份等 Hannah 驗的報告給「驗收」「退回」，多份給「整輪驗收 N 項」；按下跑 `commander-accept --id|--round`／`commander-return --id`，送前重讀任務（`task-accept.mjs` 的 `acceptable`：現行、待決、項目在待驗收且 `review.reportId` 是它、驗收者是 Hannah）並重查身分與 `checkMutation`，再呼叫 `task report accept|reject … --by Hannah --via panel`（整輪是一筆交易、全有全無；`acceptance.via` 記 panel）。整輪按鈕帶畫面上的報告清單（`--expect`），之後多出來的報告會讓這次按下失敗、不寫入；`hooks/panel-only.mjs`（PreToolUse Bash）擋下模型自己跑 `commander-accept|return` 或寫 `--via panel`，她在對話說驗收照舊 `--by Hannah`。不打字進總指揮分頁、不加熱鍵；退回的理由寫「原因待她在對話補」。被併入的大項在同一列寫「併入前一輪 N 項（未驗收）」。`task item close --id --evidence <commit|網址|絕對路徑>` 只給完成條件 verifier 全是 commander 的小項（建項時 `--verifier commander`），一筆交易交報告並由總指揮驗收；其他一律 `CLOSE_NEEDS_REVIEW`。測試在 `test/task-accept-close.test.mjs`、`test/commander-actions.test.mjs`、面板 mod 測試。
 - `commander-pin on|off` 在 keepalive 旁的 scope state 保存旗標；既有 focus 輪詢在停下滿 KEEPALIVE_AFTER_MS 時每個 stop 最多送一次 Ping，不另建 timer／process。上游保溫與交棒優先；共享投遞鎖防止並送，Pin 不延後自動交棒。
 - `commander-handoff` 只請本 session 寫 `<task>/handoff-v<N>.md`（最大編號加一），交代現況、下一步與待釐清問題。`commander-status` 與 focus 狀態僅在該確切文件存在且 mtime > sentAt 時確認成功；三種操作均不建立或關閉 pane、不開新 session、不接力。
 - handoff 在投遞前保存 `{path, sentAt}`，投遞未確認仍保留確切文件防護；精確文件確認為 confirmed，十五分鐘未產檔為 failed（未寫出），按鈕可要求新的編號，不重用未產檔的舊路徑。程序中斷的送出中在下一次 status／poll 持鎖時轉 uncertain（結果不明），不重送；新文件確認或較新的權威狀態清除 UI 舊失敗。
@@ -127,14 +133,15 @@ are English.
 
 ## Staleness (fork)
 
-- `task-staleness.mjs` 是過時判斷的唯一來源：`itemTouchedAt`（看板的「幾時前」也用它）從 committed events 推每項最後被動到的時間；`staleItems` 依序分六類（空大項、待驗收已過期、寫著在等、自己做卻停著、下一步日期已過、排隊太久；門檻 `STALE_LIMITS`），waiting／parked、有 open question 指名的待驗收、有在跑 run 的項目不算。「寫著在等」要下一步以等／待開頭或寫「等…之後再／才／繼續」；「下一步日期已過」只認日期後接前／止／再／後／起／到期。`task digest` 的 alerts 只印一行 `[過時] … → task sweep`，只有過期待驗收不再另印「[到期]」；`task sweep [--class]` 只讀、逐項印處置指令；takeover 的「過時項目」列只數本代接手紀錄之前最後被動到、且不是「排隊太久」的過時項目（排隊太久只留在 digest 與 sweep）。測試在 `test/task-staleness.test.mjs`、`test/takeover.test.mjs`。
+- `task-staleness.mjs` 是過時判斷的唯一來源，只讀欄位、不解析文字（2026-11-24 Hannah「看欄位不看字」）：`itemTouchedAt`（看板的「幾時前」也用它）從 committed events 推每項最後被動到的時間；`staleItems` 依序分五類（空大項、待驗收已過期、回頭日已過、自己做卻停著、排隊太久；門檻 `STALE_LIMITS`）。報告之間沒有「取代」欄位（工作線與報告資料夾在報工實際是桶子），所以不猜「已有新版」，新一輪由 `--continues` 明講；「回頭日已過」：未停泊、未完成小項的 `revisitAt` 已過；有 open question 指名、或有在跑 run 的項目不算。`task digest` 的 alerts 只印一行 `[過時] … → task sweep`，只有過期待驗收不再另印「[到期]」；`task sweep [--class]` 只讀、逐項印處置指令；takeover 的「過時項目」列只數本代接手紀錄之前最後被動到、且不是「排隊太久」的過時項目（排隊太久只留在 digest 與 sweep）。測試在 `test/task-staleness.test.mjs`、`test/takeover.test.mjs`。
+- 舊一輪讓位：`task item supersede`（預覽／`--yes`）與 `--continues`；併入只看 `status:review`＋待決的 `review.reportId`，有在跑 run 的一律搬過去，其餘搬過去；併入＝取消並記 `merged`，絕不算 Hannah 驗收。外派狀態：`run launch` 拒絕沒帶 runner 的 run（`LAUNCH_REQUIRED`）；`runLiveness` 只看 run 欄位、執行者本人在 `observedAt ?? startedAt` 之後的事件與 pane 是否還在，面板寫外派中／無分頁／查不到。名稱只有一張表：筆記 README 的「## 名稱對照」（`task-names.mjs`），顯示成「名稱（代號）」，表外的 `!123`／`ABC-123` 只在寫入時提醒。測試在 `test/task-supersede.test.mjs`、`test/task-runs-liveness.test.mjs`、`test/task-names.test.mjs`。
 - watcher 逾時時 `watchVerdict`（`watch-rearm.mjs`）判定能否停：執行分頁已不在、或分頁上 agent session 的狀態＋起始時間與上一次逾時相同（沒有 agent 的 runner 分頁與總指揮自己的分頁只看在不在；讀不到任務時不覆寫）（存在 scope 的 `watch-runs.json`）的 run 不算在動，列進 idle-stop 要求當輪 abort／submit；只等 Hannah 驗收的回報不擋停止。測試在 `test/watch-rearm.test.mjs`。
 
 ## Task CLI help and lock (fork)
 
 - `console.mjs task --help`（或 `task help`、任一 `task …` 帶 `-h`）在找任務之前印 `task-help.mjs` 的指令表，未綁定也可用。
 - 交易鎖只在持有者確認存活（「另一個交易仍在執行」）時重試，共 3 次、間隔 `TASK_LOCK_RETRY_MS`（預設 500ms）；身分不明、回收競爭等其他 LOCKED 立即失敗。重試不改 commandId 與 revision 檢查。測試在 `test/task-help-lock.test.mjs`。
-- 小項一定在大項底下（2026-11-22 Hannah「結構保證：細項必屬大項」）：`item add`／`run start --new-item` 沒有 `--parent`／`--group-title`、`item move` 把小項移到根層，一律 `GROUP_REQUIRED` 不寫入；fork 在 `applyTyped`，精簡版在 `executeCoreOrRename`，旗標、`--file` 都擋。回答題目建立的小項放進該題項目所屬大項，否則放進唯一的「未分組」大項（接在最後），不失敗。`task item regroup` 一次性搬移舊的根層未完成小項（工作線 → 開頭【…】標籤 → 未分組，預設只預覽，`--yes` 才寫，完成與取消不動）。不靠標題規則。測試在 `test/task-commands-records.test.mjs`。
+- 小項一定在大項底下（2026-11-22 Hannah「結構保證：細項必屬大項」）：`item add`／`run start --new-item` 沒有 `--parent`／`--group-title`、`item move` 把小項移到根層，一律 `GROUP_REQUIRED` 不寫入；fork 在 `applyTyped`，精簡版在 `executeCoreOrRename`，旗標、`--file` 都擋。回答題目建立的小項放進該題項目所屬大項，否則放進唯一的「未分組」大項（接在最後），不失敗。`task item regroup` 一次性搬移舊的根層未完成小項（工作線 → 未分組，不讀標題，預設只預覽，`--yes` 才寫，完成與取消不動）。不靠標題規則。測試在 `test/task-commands-records.test.mjs`。
 
 ## Task home (fork)
 

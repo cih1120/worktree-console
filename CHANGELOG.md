@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0
+
+- 面板事實只看欄位、不從文字猜：新一輪讓位（`task item supersede`、`--continues`）把舊一輪等驗收的小項併入、記「已併入（未驗收）」，絕不算 Hannah 驗收；外派狀態只看 run 欄位與分頁是否還在（外派中／無分頁／查不到），`run launch` 拒絕沒帶 runner 的外派；過時判斷拿掉解析文字的類別，改「回頭日已過」；標題、工作線名照收全文，代號依筆記 README「## 名稱對照」顯示成「名稱（代號）」。
+- 面板驗收：總指揮面板的待辦分頁選中大項時，Hannah 可按「驗收」「退回」或「整輪驗收 N 項」（一筆交易、記 `via: panel`）；新 hook `hooks/panel-only.mjs` 擋下模型自己代按。`task item close` 讓完成條件都由總指揮驗的小項一道指令結案。
+- 外派自動記錄：新 hook `hooks/dispatch-record.mjs`（預設關，`enable` 打開）在總指揮下 `TASK_ITEM=<小項> dispatch.sh … --result <檔>` 時記外派開始；讀任務時看到結果檔寫好且 `taskItem` 相符就自動交件給總指揮核對。需搭配寫入 `taskItem` 的 claude-personal dispatch。
+
 ## 1.8.3
 
 - 綁定任務的總指揮接手（自動交棒、`commander-open` 開的分頁）不再把整張看板與封存清單貼給 Hannah：只自己讀，第一則回覆約 25 行內，先放要她打的 `/rename`，再列等她的事與在跑的工作線。沒綁任務的中控台照舊原樣貼看板。

@@ -1,3 +1,4 @@
+import { acceptable, acceptableUnder } from "./task-accept.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -92,6 +93,22 @@ function recommendOf(ctx) {
   if (typeof answer !== "string" || !answer) return null;
   return [...(question.optionsFull ?? []), ...(question.options ?? [])].includes(answer) ? { id: question.id, answer } : null;
 }
+// What the panel's accept / return buttons may act on, re-read from the task each time: a round's reports or one report.
+function acceptTargets(ctx, { round, reportId }) {
+  if (ctx.reason) return null;
+  let state;
+  try { state = readTask(ctx.scope.task); } catch { return null; }
+  if (round) {
+    const reports = acceptableUnder(state, round, "Hannah").map((entry) => entry.reportId);
+    return reports.length ? { round, reports } : null;
+  }
+  const report = (state.reports ?? []).find((entry) => entry.id === reportId);
+  return report && acceptable(state, report, "Hannah") ? { reports: [report.id] } : null;
+}
+function taskViaCli(root, args) {
+  const run = spawnSync(process.execPath, [CONSOLE_SCRIPT, "task", ...args, "--dir", root], { encoding: "utf8", timeout: 20000, killSignal: "SIGKILL" });
+  if (run.status !== 0) throw new Error(`${run.stdout}${run.stderr}`.trim().split("\n").at(-1) || "寫入失敗");
+}
 function answerViaCli(root, id, answer) {
   const run = spawnSync(process.execPath, [CONSOLE_SCRIPT, "task", "question", "answer", "--dir", root, "--id", id, "--answer", answer], { encoding: "utf8", timeout: 20000, killSignal: "SIGKILL" });
   if (run.status !== 0) throw new Error(`${run.stdout}${run.stderr}`.trim().split("\n").at(-1) || "回答失敗");
@@ -111,7 +128,7 @@ function view(ctx, state, now, kept) {
   };
 }
 
-export async function commanderAction(manager, kind = "status", { pin, say, questionId, answer, now = Date.now(), deliver, snapshot } = {}) {
+export async function commanderAction(manager, kind = "status", { pin, say, questionId, answer, round, reportId, expect, runTask, now = Date.now(), deliver, snapshot } = {}) {
   const ctx = commanderContext(manager, kind === "poll" ? snapshot : undefined);
   if (ctx.reason) return { ok: false, reason: ctx.reason };
   const file = scopeStatePath(consoleHome(), "commander-actions.json", ctx.scope);
@@ -155,6 +172,29 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
       if (!decision.ok) return fail(decision.reason);
       state.pin = pin;
       state.lastAction = { kind, at: now, ok: true, reason: null };
+      save(file, state);
+      return { ok: true, ...view(ctx, state, now, kept) };
+    }
+    // Hannah's accept / return pressed on the panel: written straight to the task, never typed into the commander's tab.
+    if (kind === "accept" || kind === "return") {
+      if (kind === "return" && (round || !reportId)) return fail("退回一次只退一份報告");
+      const live = acceptTargets(ctx, { round, reportId });
+      if (!live) return fail("項目已變更，沒有寫入");
+      // A round accepts only what was on screen when she pressed (expect); a report that arrived since stops it.
+      const shown = typeof expect === "string" ? expect.split(",").filter(Boolean) : null;
+      if (round && (!shown || [...shown].sort().join() !== [...live.reports].sort().join())) return fail("這一輪的待驗收報告已經變了，沒有寫入；看過新的再按");
+      const fresh = commanderContext(manager);
+      if (fresh.reason || fresh.scope.key !== ctx.scope.key || fresh.sessionId !== ctx.sessionId) return fail(fresh.reason || "總指揮 session 身分已變更");
+      const again = acceptTargets(fresh, { round, reportId });
+      if (!again || again.reports.join() !== live.reports.join()) return fail("項目已變更，沒有寫入");
+      const decision = checkMutation(manager, { handle: ctx.target.handle }, { sessionId: ctx.sessionId });
+      if (!decision.ok) return fail(decision.reason);
+      const args = kind === "accept"
+        ? ["report", "accept", ...(round ? ["--round", round, "--expect", again.reports.join(",")] : ["--id", reportId]), "--by", "Hannah", "--via", "panel"]
+        : ["report", "reject", "--id", reportId, "--by", "Hannah", "--reason", "Hannah 在面板退回，原因待她在對話補", "--via", "panel"];
+      try { (runTask ?? taskViaCli)(ctx.scope.task, args); }
+      catch (e) { return fail(e.message); }
+      state.lastAction = { kind, at: now, ok: true, reason: null, count: again.reports.length };
       save(file, state);
       return { ok: true, ...view(ctx, state, now, kept) };
     }

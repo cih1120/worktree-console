@@ -104,7 +104,8 @@ test("line add and item bind then unbind", (t) => {
   const item = task.state().items[0];
   assert.equal(item.lineId, null);
   assert.equal(item.nextAction, "改做別的");
-  assert.equal(cli(task, ["line", "add", "--label", "超過十二個字的工作線名稱"]).json.code, "INVALID_STATE");
+  assert.equal(cli(task, ["line", "add", "--label", "超過十二個字的工作線名稱", "--id", "l-wide"]).status, 0);
+  assert.equal(task.state().lines.find((line) => line.id === "l-wide").labelFull, "超過十二個字的工作線名稱");
 });
 
 test("every owner-facing command refuses on a reduced state and names task-upgrade", (t) => {
@@ -380,7 +381,7 @@ test("a leaf an answer creates goes under its question's group, else into one �
   assert.equal(answer("q3", null, "也沒有歸屬").parentId, bucket.id, "one 未分組 group, reused");
 });
 
-test("item regroup previews by line, then 【】 tag, then 未分組, writes only with --yes and never touches finished items", (t) => {
+test("item regroup previews by line, else 未分組 (titles are never read), writes only with --yes and never touches finished items", (t) => {
   const task = makeTask(t, { leaves: [] });
   const policy = [{ criterion: "ok", target: "ok", evidenceType: "report", verifier: "human" }];
   const state = task.state();
@@ -393,24 +394,23 @@ test("item regroup previews by line, then 【】 tag, then 未分組, writes onl
   const before = fs.readFileSync(path.join(task.root, "task-state.json"), "utf8");
   const preview = cli(task, ["item", "regroup"]);
   assert.equal(preview.status, 0, preview.stdout + preview.stderr);
-  assert.match(preview.stdout, /預覽（沒有寫入）：4 個未掛大項的未完成小項 → 4 個大項/);
-  assert.match(preview.stdout, /【JL API】沿用 g0（標題【】）· 1 項\n  by-tag  【JL API】補欄位 → 補欄位/);
+  assert.match(preview.stdout, /預覽（沒有寫入）：4 個未掛大項的未完成小項 → 2 個大項/);
   assert.match(preview.stdout, /【報工歷史】新建（工作線）· 1 項\n  by-line  【其他】有線的\n/);
-  assert.match(preview.stdout, /【未分組】新建（無來源）· 1 項/);
+  assert.match(preview.stdout, /【未分組】新建（無工作線）· 3 項/);
   assert.equal(fs.readFileSync(path.join(task.root, "task-state.json"), "utf8"), before);
   const applied = cli(task, ["item", "regroup", "--yes"]);
   assert.equal(applied.status, 0, applied.stdout + applied.stderr);
   const after = task.state();
   const at = (id) => after.items.find((item) => item.id === id);
   const groupOf = (id) => at(at(id).parentId);
-  assert.deepEqual([groupOf("by-line").title, groupOf("by-tag").id, at("by-tag").title, groupOf("new-tag").title, at("new-tag").title, groupOf("plain").title],
-    ["報工歷史", "g0", "補欄位", "報表", "匯出", "未分組"]);
+  assert.deepEqual([groupOf("by-line").title, groupOf("by-tag").title, at("by-tag").title, groupOf("new-tag").title, at("new-tag").title, groupOf("plain").title],
+    ["報工歷史", "未分組", "【JL API】補欄位", "未分組", "【報表】匯出", "未分組"]);
   assert.equal(at("done").parentId, undefined);
   assert.equal(at("done").title, "【報表】已完成");
   assert.match(cli(task, ["item", "regroup"]).stdout, /沒有未掛大項的未完成小項/);
 });
 
-test("item regroup keeps the leaves' order and sends an empty 【】 tag to 未分組", (t) => {
+test("item regroup keeps the leaves' order and leaves titles as written", (t) => {
   const task = makeTask(t, { leaves: [] });
   const policy = [{ criterion: "ok", target: "ok", evidenceType: "report", verifier: "human" }];
   const state = task.state();

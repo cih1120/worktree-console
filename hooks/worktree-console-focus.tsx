@@ -28,7 +28,7 @@ type TaskState = 'waiting' | 'permission' | 'blocked' | 'anomaly' | 'busy' | 'id
 // Item cards carry their own status, rails and progress; the section they sit in belongs to their whole tree.
 type TaskCard = { key: string; name: string; line: string | null; detail: string; star: number; at: number | null; attemptId?: string; lineState?: string; sessionState?: string; reportPath?: string | null; reportAt?: number | null; sessionId?: string | null; worktree?: string; activityAt?: number | null; state?: TaskState; status?: string; rails?: string; progress?: { done: number; total: number; review?: number } | null }
 // tone is the tree's most urgent unfinished status, decided by the task view.
-type TodoNode = { id: string; title: string; status: string; tone: string; stars: number; progress: { done: number; total: number } | null; at: number | null; blockers: string[]; ambiguous?: boolean; children: TodoNode[] }
+type TodoNode = { id: string; title: string; status: string; tone: string; stars: number; progress: { done: number; total: number } | null; at: number | null; blockers: string[]; ambiguous?: boolean; accept?: string[]; merged?: number; children: TodoNode[] }
 type PanelCard = { key: string; name: string; state: string; detail: string; at: number | null; executor?: string | null; progress?: { done: number; total: number } | null }
 type Attention = { key: string; kind: 'permission' | 'waiting' | 'question'; name: string; sessionId: string | null }
 type Buckets = { attention: Attention[]; lines: PanelCard[]; sessions: PanelCard[]; runs: PanelCard[] }
@@ -345,6 +345,8 @@ const CARD_STATE: Record<string, { glyph: string; word: string; tone: Token; bar
   idle: { glyph: '-', word: '閒置', tone: 'text3', bar: 'text3' },
   offline: { glyph: '◌', word: '未連', tone: 'text3', bar: 'text3' },
   unknown: { glyph: '?', word: '未確認', tone: 'blocked', bar: 'text3' },
+  lost: { glyph: '?', word: '查不到', tone: 'blocked', bar: 'text3' },
+  gone: { glyph: '?', word: '無分頁', tone: 'error', bar: 'error' },
   anomaly: { glyph: '!', word: '異常', tone: 'error', bar: 'error' },
   blocked: { glyph: '!', word: '受阻', tone: 'error', bar: 'text3' },
   running: { glyph: '↠', word: '外派中', tone: 'busy', bar: 'busy' },
@@ -359,13 +361,14 @@ const legendPairs = () => [
 ] as const
 const LEGEND_HELP = ['◊⋄ 交替＝目前要回答', '⊛ 明暗＝待授權', '⋄ 標記＝區段／目前分頁', '2/5 項 已完成／全部待辦', '⠒⠶⣿ 移動＝外派中，進度未定', '12 分＝開始後經過時間', '3 分前＝最後動靜', '前置＝要先完成的項目', '本視窗的操作只影響本任務']
 const BAR = 20
+const DETAIL_MAX = 4
 type BarPart = [string, string]
 // Six-cell status word: the ideographic space pads a two-character word the way the demo does.
 const wordCell = (word: string) => word + '　'.repeat(Math.max(0, Math.floor((6 - width(word)) / 2)))
 const ageText = (at: number | null, now: number, suffix = '') => {
   if (at == null || !Number.isFinite(at) || !Number.isFinite(now)) return '—'
   const minutes = Math.max(0, Math.floor((now - at) / 60000))
-  return minutes < 1 ? '剛剛' : minutes < 60 ? `${minutes} 分${suffix}` : `${Math.floor(minutes / 60)} 小時${suffix}`
+  return minutes < 1 ? '剛剛' : minutes < 60 ? `${minutes} 分${suffix}` : minutes < 1440 ? `${Math.floor(minutes / 60)} 小時${suffix}` : `${Math.floor(minutes / 1440)} 天${suffix}`
 }
 // ⣿ filled, ⠶ ⠒ the two edge cells (braille dots stand in for the demo's 75/50/25% dotted mask), · the rest. Like the demo, a queued or unknown bar never fills, and an unknown or interrupted one
 // also tints its dots; `state` is the card's (or, for a todo group, the group's) own.
@@ -431,12 +434,15 @@ function commanderLine(c: Commander): string {
   if (c.lastAction?.ok === false) return `! 失敗：${c.lastAction.reason}`
   if (c.lastAction?.kind === 'say') return `› 已送出「${(c.lastAction as { say?: string }).say === 'continue' ? '繼續' : '狀況'}」 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
   if (c.lastAction?.kind === 'recommend') return `› 已照推薦回答 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
+  if (c.lastAction?.kind === 'accept') return `› 已驗收 ${(c.lastAction as { count?: number }).count ?? 1} 項 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
+  if (c.lastAction?.kind === 'return') return `› 已退回 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}，原因請在對話補一句`
   if (c.lastAction?.kind === 'ping') return `› 已送出 Ping ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
   if (c.lastAction?.kind === 'handoff') return `› 已送出 handoff ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
   if (c.handoffBlocked === '這輪結束後可操作') return c.handoffBlocked
   return c.pingBlocked || (c.pingUntil ? `快取 ${c.pingUntil} 到期` : '快取到期時間不明')
 }
 
+let todoActionKeys: string[] = []
 async function commanderPress($: EngineInterface, args: string[]) {
   if (commanderSending) return
   commanderSending = true
@@ -1549,9 +1555,14 @@ export const register: Register = on => {
         const name = cut(label, nameRoom)
         const spacer = Math.max(1, cols - (lead + 9) - width(name) - tailWidth - lead)
         const barRow = !wide && hasBar
-        const rows = dense ? 1 + (barRow ? 1 : 0) : 2 + (barRow ? 1 : 0)
         const wordText = wordCell(info.word)
-        const detail = cut(card.detail.replace(/[\r\n\t]/g, ' '), cols - 4)
+        const flat = card.detail.replace(/[\r\n\t]/g, ' ')
+        // The chosen card reads its whole next step (up to DETAIL_MAX rows); the others keep one clipped row.
+        const wrapped = chosen && !dense ? wrapCells(flat, cols - 4) : []
+        // Never taller than the window keeps room for: the name row, a narrow bar row and the session action row stay visible.
+        const most = Math.max(1, Math.min(DETAIL_MAX, room - 1 - (barRow ? 1 : 0) - (chosen && byKey(card.key) ? 1 : 0)))
+        const details = wrapped.length > 1 ? [...wrapped.slice(0, most - 1), wrapped.length > most ? cut(wrapped.slice(most - 1).join(''), cols - 4) : wrapped[most - 1]].filter((row): row is string => row !== undefined) : [cut(flat, cols - 4)]
+        const rows = dense ? 1 + (barRow ? 1 : 0) : 1 + details.length + (barRow ? 1 : 0)
         const session = chosen ? byKey(card.key) : undefined
         return put(rows + (session ? 1 : 0), () => <Box key={`task-card:${section}:${index}`} flexDirection="column" flexShrink={0} backgroundColor={lit(chosen) ? BOARD_THEME.SEL : BOARD_THEME.card}>
           <Box key={`task-row:${section}:${index}`} flexDirection="row" height={1} width={cols}>
@@ -1567,11 +1578,11 @@ export const register: Register = on => {
             {quiet('time', ' '.repeat(timeSlot - width(time)) + time)}
             {!!lead && <Text> </Text>}
           </Box>
-          {!dense && <Box key={`task-detail:${section}:${index}`} flexDirection="row" height={1} width={cols}>
+          {!dense && details.map((detail, i) => <Box key={i ? `task-detail:${section}:${index}:${i}` : `task-detail:${section}:${index}`} flexDirection="row" height={1} width={cols}>
             <Text>{'   '}</Text>
             <Text color={BOARD_THEME.text2} wrap="truncate-end">{detail}</Text>
             <Text>{' '.repeat(Math.max(0, cols - 3 - width(detail)))}</Text>
-          </Box>}
+          </Box>)}
           {barRow && <Box key={`task-bar:${section}:${index}`} flexDirection="row" height={1} width={cols}>
             <Text>{' '.repeat(lead + 2)}</Text>
             {segments('bar', parts)}
@@ -1700,6 +1711,7 @@ export const register: Register = on => {
         </Box>
       }
       if (tab === 'todo') {
+        todoActionKeys = []
         const layout = todoLayout()
         if (!layout.keys.includes(todoSel ?? '')) {
           todoSel = layout.keys[0] ?? null
@@ -1853,6 +1865,28 @@ export const register: Register = on => {
               {quiet('unit', ' 項')}
             </Box>}
           </Box>, [[icon.glyph, TODO_LABEL[glyphState] ?? glyphState], ...(starText ? [[STAR, '未核對報告'] as [string, string]] : [])], toggle ? { key, press } : undefined, true, continuation ? 2 : 1)
+          // The chosen group's own actions: what an earlier round handed over, and Hannah's accept / return, which only the bound
+          // commander panel offers (focus.commander). A round sends the report ids on screen; the command refuses if they changed.
+          const accepts = focus.commander ? node.accept ?? [] : []
+          if (chosen && (accepts.length || node.merged)) {
+            const actions = accepts.length === 1
+              ? [{ key: `accept:${node.id}`, label: '驗收', args: ['commander-accept', '--id', accepts[0]!] }, { key: `return:${node.id}`, label: '退回', args: ['commander-return', '--id', accepts[0]!] }]
+              : accepts.length ? [{ key: `accept:${node.id}`, label: `整輪驗收 ${accepts.length} 項`, args: ['commander-accept', '--round', node.id, '--expect', accepts.join(',')] }] : []
+            todoActionKeys = actions.map(action => action.key)
+            // Once written, the buttons go at once instead of waiting for the next poll, so a second press cannot hide the result.
+            const press = (args: string[]) => () => void commanderPress($, args).then(() => { if (focus.commander?.lastAction?.ok) node.accept = []; $.ui.invalidate('ui.render') })
+            const buttons = actions.map(action => ({ key: action.key, press: press(action.args) }))
+            const mergedText = node.merged ? cut(`併入前一輪 ${node.merged} 項（未驗收）`, Math.max(0, cols - 3 - actions.reduce((n, action) => n + width(action.label) + 4, 0))) : ''
+            blocks.push({ rows: 1, counted: false, buttons, draw: () => <Box key={`todo-actions:${node.id}`} flexDirection="row" height={1} width={cols} flexShrink={0} columnGap={2}>
+              <Text color={BOARD_THEME.trunk}>{last ? '   ' : '│  '}</Text>
+              {!!mergedText && quiet('merged', mergedText)}
+              {actions.map(action => <Box key={`chip:${action.key}`} flexDirection="row" backgroundColor={BOARD_THEME.button} hover={{ backgroundColor: BOARD_THEME.buttonHover }} flexShrink={0}>
+                <Text color={BOARD_THEME.text1}> </Text>
+                <Button key={action.key} label={action.label} plain hover={{ backgroundColor: BOARD_THEME.buttonHover }} onPress={press(action.args)} />
+                <Text color={BOARD_THEME.text1}> </Text>
+              </Box>)}
+            </Box> })
+          }
           if (!folded && node.children.length) children(node, node, [{ text: last ? '   ' : '│  ', color: BOARD_THEME.trunk }], 0, quietGroup || node.tone === 'parked')
           blocks[first]!.extent = blocks.length - 1 - first
           if (spaced) add(<Box key={`todo-spacer:${node.id}`} flexDirection="row" height={1} width={cols} flexShrink={0}><Text color={BOARD_THEME.trunk}>│</Text></Box>)
@@ -1893,7 +1927,7 @@ export const register: Register = on => {
             if (timeline.length > TIMELINE_MAX) add(text('task-timeline-older', `較早 ${timeline.length - TIMELINE_MAX} 筆未顯示`, BOARD_THEME.text3))
           }
         }
-        ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...layout.keys, ...commanderKeys, 'density', 'legend']
+        ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...layout.keys.flatMap(key => key === todoSel ? [key, ...todoActionKeys] : [key]), ...commanderKeys, 'density', 'legend']
         pinMovedSelection()
         return shell(todoSel)
       }

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { nameTableFor } from "./task-names.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -197,6 +198,7 @@ const { values, positionals } = parseArgs({
     aligning: { type: "string", multiple: true, default: [] },
     terminal: { type: "string" },
     tag: { type: "string" },
+    round: { type: "string" },
     from: { type: "string" },
     file: { type: "string" },
     since: { type: "string" },
@@ -287,6 +289,7 @@ function taskModel(data) {
     if (!fs.statSync(data.scope.task).isDirectory()) return null;
     const now = Date.now();
     const folder = readTaskFolder(data.scope.task);
+    if (folder.view) folder.names = nameTableFor(data.scope.task);
     folder.receipts = data.scope.receipts;
     folder.notice = data.scope.notice;
     const sessions = data.rows.flatMap((row) => row.sessions.map((session) => ({ ...session, cwd: row.path, branch: row.branch })));
@@ -310,7 +313,9 @@ async function standaloneTaskModel() {
   if (readTaskMode().forkLegacy) return null;
   const root = selectedTask();
   if (!root) return null;
-  const { facts, ...model } = taskBoardModel({ folder: readTaskFolder(root) });
+  const folder = readTaskFolder(root);
+  if (folder.view) folder.names = nameTableFor(root);
+  const { facts, ...model } = taskBoardModel({ folder });
   return { ...model, freshness: { stale: false, observedAgoMs: 0, boardAgoMs: null } };
 }
 
@@ -477,7 +482,7 @@ async function focus() {
 
 async function commanderCommand() {
   const kind = command.slice("commander-".length);
-  const result = await commanderAction(manager(), kind, { pin: positionals[0] === "on" ? true : positionals[0] === "off" ? false : undefined, say: values.text, questionId: values.id, deliver });
+  const result = await commanderAction(manager(), kind, { pin: positionals[0] === "on" ? true : positionals[0] === "off" ? false : undefined, say: values.text, questionId: values.id, round: values.round, reportId: values.id, expect: values.expect, deliver });
   console.log(JSON.stringify(result));
   if (!result.ok) process.exitCode = 1;
 }
@@ -1168,7 +1173,7 @@ async function handoff() {
     },
   });
   dispatchBlocked = !!protection.dispatchBlocked;
-  for (const notice of protection.notices ?? []) console.log(`工作 ${notice.runId}｜${notice.status === "interrupted" ? "執行中斷" : "執行狀態未確認"}\n下一步：${notice.nextAction}`);
+  for (const notice of protection.notices ?? []) console.log(`工作 ${notice.runId}｜${notice.status === "interrupted" ? "執行中斷" : "外派查不到"}\n下一步：${notice.nextAction}`);
   if (protection.keepPane) done(true, `[${label}] 已交棒執行；${protection.reason}，舊分頁保留`);
   done(true, `[${label}] 已交棒執行`);
   }
@@ -1556,6 +1561,8 @@ const commands = {
   "commander-status": commanderCommand,
   "commander-say": commanderCommand,
   "commander-recommend": commanderCommand,
+  "commander-accept": commanderCommand,
+  "commander-return": commanderCommand,
   board,
   todo,
   "after-send": afterSend,

@@ -3651,15 +3651,64 @@ test('資料過期：標頭右側寫「~ 資料 N 分前」取代更新時間；
 })
 
 test('未確認的外派：問題列只列來源問題，執行狀態由外派區帶身分與下一步，不重複成問題列', async ($, on) => {
-  const runs = [{ key: 'run:unk', name: '結果提交（D3）', state: 'unknown', detail: '核對原執行身分', at: minutesAgo(8) }]
+  const runs = [{ key: 'run:unk', name: '結果提交（D3）', state: 'lost', detail: '看外派分頁還在不在', at: minutesAgo(8) }]
   const { ui } = await demoUi($, on, 46, 40, {}, {
-    runAlerts: [{ status: 'unknown' }], problems: ['表格欄位錯誤', '? 執行狀態未確認 unk 結果提交', '下一步：核對原執行身分'],
+    runAlerts: [{ status: 'unknown' }], problems: ['表格欄位錯誤', '? 外派查不到 unk 結果提交', '下一步：看外派分頁還在不在'],
     buckets: { attention: [], lines: [], sessions: [], runs },
   })
   expect(await rowText(ui, 'task-problem:0')).toBe('表格欄位錯誤')
   expect(await ui.find({ key: 'task-problem:1' })).toBeUndefined()
-  expect(await rowText(ui, 'task-row:runs:0')).toContain('? 未確認 結果提交（D3）')
-  expect(await rowText(ui, 'task-detail:runs:0')).toBe('   核對原執行身分')
+  expect(await rowText(ui, 'task-row:runs:0')).toContain('? 查不到 結果提交（D3）')
+  expect(await rowText(ui, 'task-detail:runs:0')).toBe('   看外派分頁還在不在')
+  await ui.unmount()
+})
+
+test('選中的卡片把下一步全文換行畫出（最多四列），沒選中的仍是一列截斷', async ($, on) => {
+  const long = '等 Hannah 驗收 lines/jl-redesign/report-16.md 第6項，拿掉「現在」並比對 compare/12 的截圖，之後再合併 API client（!177）'
+  const lines = [{ key: 'line:a', name: '原型第三十七版', state: 'review', detail: long, executor: null, at: minutesAgo(5), progress: { done: 0, total: 3 } },
+    { key: 'line:b', name: '測試治理', state: 'queued', detail: long, executor: null, at: null, progress: { done: 0, total: 2 } }]
+  const { ui } = await demoUi($, on, 46, 40, {}, { buckets: { attention: [], lines, sessions: [], runs: [] } })
+  expect(await rowText(ui, 'task-detail:lines:1')).toMatch(/…$/)
+  expect(await ui.find({ key: 'task-detail:lines:1:1' })).toBeUndefined()
+  await ui.press({ key: 'name:line:b' })
+  const rows = [await rowText(ui, 'task-detail:lines:1'), await rowText(ui, 'task-detail:lines:1:1'), await rowText(ui, 'task-detail:lines:1:2')]
+  expect(rows.join('').replace(/\s/g, '')).toBe(long.replace(/\s/g, ''))
+  expect(await rowText(ui, 'task-detail:lines:0')).toMatch(/…$/)
+  expect(await ui.find({ key: 'task-detail:lines:0:1' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('待辦分頁選中大項：寫併入前一輪幾項，總指揮面板給整輪驗收／單份驗收與退回，按下走總指揮指令', async ($, on) => {
+  const leaf = (id: string, title: string, status = 'review') => ({ id, title, status, tone: status, stars: 0, progress: null, at: null, blockers: [], children: [] })
+  const todos = [
+    { ...leaf('round', '原型第三十八版', 'review'), progress: { done: 0, total: 2 }, at: minutesAgo(5), accept: ['r1', 'r2'], merged: 14, children: [leaf('a', '甲'), leaf('b', '乙')] },
+    { ...leaf('one', '小修', 'review'), progress: { done: 0, total: 1 }, at: minutesAgo(5), accept: ['r9'], merged: 0, children: [leaf('c', '丙')] },
+  ]
+  const { w, ui } = await demoUi($, on, 80, 40, {}, { todos })
+  await hotkey(ui, 'g')
+  await ui.press({ key: 'todo:round' })
+  await ui.press({ key: 'todo:round' })
+  expect(await rowText(ui, 'todo-actions:round')).toContain('併入前一輪 14 項（未驗收）')
+  expect((await ui.find({ key: 'accept:round' }))!.props.label).toBe('整輪驗收 2 項')
+  await ui.press({ key: 'accept:round' })
+  expect(w.calls.filter(args => args[0] === 'commander-accept')).toEqual([['commander-accept', '--round', 'round', '--expect', 'r1,r2']])
+  await ui.press({ key: 'todo:one' })
+  await ui.press({ key: 'todo:one' })
+  expect(await ui.find({ key: 'todo-actions:round' })).toBeUndefined()
+  expect((await ui.find({ key: 'accept:one' }))!.props.label).toBe('驗收')
+  await ui.press({ key: 'return:one' })
+  expect(w.calls.filter(args => args[0] === 'commander-return')).toEqual([['commander-return', '--id', 'r9']])
+  delete w.focus.commander
+  await ui.unmount()
+})
+
+test('沒有總指揮的面板不給驗收按鈕', async ($, on) => {
+  const todos = [{ id: 'round', title: '原型第三十八版', status: 'review', tone: 'review', stars: 0, progress: { done: 0, total: 1 }, at: null, blockers: [], accept: ['r1'], merged: 0,
+    children: [{ id: 'a', title: '甲', status: 'review', tone: 'review', stars: 0, progress: null, at: null, blockers: [], children: [] }] }]
+  const { ui } = await demoUi($, on, 80, 40, { commander: undefined }, { todos })
+  await hotkey(ui, 'g')
+  await ui.press({ key: 'todo:round' })
+  expect(await ui.find({ key: 'accept:round' })).toBeUndefined()
   await ui.unmount()
 })
 

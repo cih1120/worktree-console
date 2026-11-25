@@ -54,22 +54,19 @@ test("完成與取消可省略下一步，其他狀態仍必填", () => {
     assert.equal(validateTaskState(s).ok, ["done", "cancelled"].includes(status), status);
   }
 });
-test("實際 CLI 拒絕過寬與控制文字，不更動快照或 revision", t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wtc-text-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const s = fixture(); const file = path.join(dir, "task-state.json"); fs.writeFileSync(file, JSON.stringify(s));
-  const before = fs.readFileSync(file, "utf8");
-  for (const title of ["中".repeat(15) + "a", "甲\n乙"]) {
+test("實際 CLI 接受過寬或多行標題：面板存單行截短版，完整原文另存 titleFull", t => {
+  for (const longTitle of ["中".repeat(15) + "a", "甲\n乙"]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wtc-text-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const s = fixture(); const file = path.join(dir, "task-state.json"); fs.writeFileSync(file, JSON.stringify(s));
     const input = path.join(dir, "request.json");
-    fs.writeFileSync(input, JSON.stringify({ commandId: "拒寫", expectedRevision: s.revision, actor: { host: "synthetic", id: "驗證" }, data: { id: "group", changes: { title } } }));
-    const run = spawnSync(process.execPath, [new URL("../skills/worktree-console/scripts/console.mjs", import.meta.url).pathname, "task", "item", "update", "--dir", dir, "--file", input], { encoding: "utf8" });
-    assert.equal(run.status, 1, run.stderr);
-    const output = JSON.parse(run.stdout);
-    assert.equal(output.code, "INVALID_STATE");
-    assert.equal(output.errors[0].code, title.includes("\n") ? "invalid_display_text" : "display_width_exceeded");
-    if (!title.includes("\n")) assert.equal(output.message, "items[0].title：31 格，最多 30 格；請縮短名稱，細節移到證據。");
-    assert.equal(fs.readFileSync(file, "utf8"), before);
-    assert.equal(JSON.parse(fs.readFileSync(file)).revision, s.revision);
+    fs.writeFileSync(input, JSON.stringify({ commandId: "接受長標題", expectedRevision: s.revision, actor: { host: "synthetic", id: "驗證" }, data: { id: "group", changes: { title: longTitle } } }));
+    const accepted = spawnSync(process.execPath, [new URL("../skills/worktree-console/scripts/console.mjs", import.meta.url).pathname, "task", "item", "update", "--dir", dir, "--file", input], { encoding: "utf8" });
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(saved.items[0].titleFull, longTitle);
+    assert.ok(displayWidth(saved.items[0].title) <= 30);
+    assert.doesNotMatch(saved.items[0].title, /\n/);
   }
 });
 

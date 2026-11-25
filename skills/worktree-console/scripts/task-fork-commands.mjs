@@ -8,22 +8,26 @@ import { displayWidth, clipWidth, hasControl } from "./display-width.mjs";
 import { datetime } from "./task-core-schema.mjs";
 import { DISPLAY_LIMITS } from "./task-schema.mjs";
 import { effectiveLineId } from "./task-fork-lines.mjs";
+import { activeRun } from "./task-runs.mjs";
 
 // Fork-only typed commands for the owner-facing records; the core command set stays untouched.
-export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume"]);
+export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
 export const FORK_FLAG_OPTIONS = Object.freeze({
   notes: { type: "string" }, header: { type: "boolean" },
   label: { type: "string" }, executor: { type: "string" }, mode: { type: "string" }, recommend: { type: "string" }, text: { type: "string" },
   answer: { type: "string" }, at: { type: "string" }, expires: { type: "string" }, worktree: { type: "string" }, line: { type: "string" }, scope: { type: "string" },
   summary: { type: "string" }, settled: { type: "boolean" }, "new-item": { type: "boolean" }, "allow-duplicate": { type: "boolean" },
   confirm: { type: "boolean" }, void: { type: "boolean" }, authorization: { type: "string" }, option: { type: "string", multiple: true }, supersedes: { type: "string", multiple: true }, "no-line": { type: "boolean" },
+  round: { type: "string" }, via: { type: "string" }, expect: { type: "string" },
+  from: { type: "string", multiple: true }, into: { type: "string" }, merge: { type: "string", multiple: true }, move: { type: "string", multiple: true }, continues: { type: "string", multiple: true },
   on: { type: "string" }, until: { type: "string" }, "wait-on": { type: "string" }, decision: { type: "string" }, resume: { type: "boolean" }, yes: { type: "boolean" }, preview: { type: "boolean" }, "blocked-by": { type: "string", multiple: true }, "clear-blocked": { type: "boolean" },
   report: { type: "string" }, none: { type: "string" }, group: { type: "boolean" }, "group-title": { type: "string" }, class: { type: "string" },
 });
-const FORK_ONLY = new Set([...FORK_COMMANDS.filter((name) => name !== "rename"), "run start", "run submit", "question answer", "decision record", "claim reconcile", "item regroup"]);
+const FORK_ONLY = new Set([...FORK_COMMANDS.filter((name) => name !== "rename"), "run start", "run submit", "question answer", "decision record", "claim reconcile", "item regroup", "item close"]);
 /** Commands that need the full fork state; a reduced state must be upgraded first. */
 export const needsUpgrade = (operation, values = {}) => FORK_ONLY.has(operation) || (operation === "item add" && values["group-title"] !== undefined) || (operation === "item update" && (values.line !== undefined || values["no-line"] || values["blocked-by"] !== undefined || values["clear-blocked"]))
-  || (operation === "report ack" && values.settled !== undefined) || (operation === "report submit" && values.summary !== undefined);
+  || (operation === "report ack" && values.settled !== undefined) || (operation === "report submit" && values.summary !== undefined)
+  || (["report accept", "report reject"].includes(operation) && (values.round !== undefined || values.via !== undefined));
 export const upgradeMessage = (operation) => `「task ${operation}」需要完整 fork 狀態；此任務是 reduced 狀態，請先執行 console.mjs task-upgrade --dir <資料夾>（--check 只檢查）。`;
 
 const text = (value, name) => { if (typeof value !== "string" || !value.trim()) fail("INVALID_COMMAND", `${name} 必須是非空字串`); return value; };
@@ -113,10 +117,9 @@ export function answerGroup(state, question) {
   const bucket = openGroups(state).find((item) => item.title === UNGROUPED_TITLE);
   return bucket ? { id: bucket.id } : { title: UNGROUPED_TITLE };
 }
-const TAG = /^\s*【([^】]+)】\s*(.*)$/;
 /**
- * One-time migration of open root leaves: each goes under its line's group, else the group its leading 【…】 tag names (the tag
- * leaves the title), else 未分組. Same-titled open root groups are reused. Done and cancelled items are never touched.
+ * One-time migration of open root leaves: each goes under its line's group, else 未分組. Fields only (the line), never the title.
+ * Same-titled open root groups are reused. Done and cancelled items are never touched.
  */
 export function regroupPlan(state) {
   const groups = openGroups(state);
@@ -124,11 +127,48 @@ export function regroupPlan(state) {
   for (const item of [...state.items].sort((a, b) => a.order - b.order)) {
     if (item.kind !== "leaf" || item.parentId !== undefined || ["done", "cancelled"].includes(item.status)) continue;
     const line = item.lineId && state.lines?.find((entry) => entry.id === item.lineId);
-    const tag = TAG.exec(item.title);
-    const [source, group, title] = line ? ["line", line.label, item.title] : tag && tag[1].trim() && tag[2].trim() ? ["tag", tag[1].trim(), tag[2].trim()] : ["none", UNGROUPED_TITLE, item.title];
-    moves.push({ id: item.id, from: item.title, title, group, source, groupId: groups.find((entry) => entry.title === group)?.id ?? null });
+    const title = item.titleFull ?? item.title;
+    const [source, group] = line ? ["line", line.labelFull ?? line.label] : ["none", UNGROUPED_TITLE];
+    moves.push({ id: item.id, from: title, title, group, source, groupId: groups.find((entry) => (entry.titleFull ?? entry.title) === group)?.id ?? null });
   }
   return moves;
+}
+
+export function validateSupersedeSources(state, from, into) {
+  if (!Array.isArray(from) || !from.length) fail("INVALID_COMMAND", "至少要一個 --from <舊大項>");
+  for (const id of new Set(from)) {
+    const group = state.items.find((item) => item.id === id);
+    if (!group || group.kind !== "group" || group.parentId !== undefined || ["done", "cancelled"].includes(group.status) || group.id === into) fail("INVALID_COMMAND", `--from ${id} 必須是不同於 --into 的未結案根大項`);
+  }
+}
+export function supersedePlan(state, { from, into, merge = [], move = [] }) {
+  validateSupersedeSources(state, from, into);
+  if (!Array.isArray(merge) || !Array.isArray(move)) fail("INVALID_COMMAND", "--merge 與 --move 必須使用可重複的項目 ID 選項");
+  const destination = state.items.find((item) => item.id === into);
+  if (!destination || destination.kind !== "group" || destination.parentId !== undefined || ["done", "cancelled"].includes(destination.status)) fail("INVALID_COMMAND", "--into 必須是未結案的大項");
+  const sources = [...new Set(from)];
+  const overrides = new Map();
+  for (const [verdict, ids] of [["merge", merge], ["move", move]]) for (const id of ids) {
+    if (overrides.has(id)) fail("INVALID_COMMAND", `小項 ${id} 不可同時指定 --merge 與 --move`);
+    overrides.set(id, verdict);
+  }
+  const rows = [];
+  for (const id of sources) {
+    const group = state.items.find((item) => item.id === id);
+    const leaves = state.items.filter((item) => item.kind === "leaf" && item.parentId === id && !["done", "cancelled"].includes(item.status));
+    for (const item of leaves) {
+      // Fields only: a leaf merges when it is in review on a report still pending; a live run or anything else moves.
+      const running = (state.runs ?? []).some((run) => run.itemId === item.id && activeRun(run));
+      const pending = item.status === "review" && (state.reports ?? []).some((report) => report.id === item.review?.reportId && report.acceptance?.status === "pending");
+      const automatic = !running && pending ? "merge" : "move";
+      if (running && overrides.get(item.id) === "merge") fail("RUN_ACTIVE", `小項 ${item.id} 有在跑的外派，不能併入；外派交件或中止後再併`);
+      const verdict = overrides.get(item.id) ?? automatic;
+      rows.push({ id: item.id, title: item.titleFull ?? item.title, groupId: id, groupTitle: group.titleFull ?? group.title, verdict,
+        why: overrides.has(item.id) ? `手動指定：${verdict === "merge" ? "併入" : "搬過去"}` : running ? "有執行中的外派" : pending ? "待驗收報告未決" : `狀態 ${item.status}，沒有待驗收報告` });
+    }
+  }
+  for (const id of overrides.keys()) if (!rows.some((row) => row.id === id)) fail("INVALID_COMMAND", `--merge／--move ${id} 必須是 --from 大項底下的未完成小項`);
+  return { destination, sources, rows };
 }
 const itemData = (v, state) => ({
   kind: v.criterion ? "leaf" : "group", title: v.title, nextAction: v.next ?? "依完成條件執行", sourceRef: v.source ?? "README.md",
@@ -160,9 +200,11 @@ export function forkFlagEnvelope(operation, v, state) {
       checkItemShape(v, "item add");
       if (v.criterion) needNext(v, "item add");
       requireGroup(v, state, "item add");
-      return { data: { ...(v.id ? { id: v.id } : {}), ...itemData(v, state) } };
+      if (v.continues?.length && v["group-title"] === undefined) fail("INVALID_COMMAND", "--continues 必須搭配 --group-title");
+      return { data: { ...(v.id ? { id: v.id } : {}), ...itemData(v, state), ...(v.continues ? { continues: v.continues } : {}) } };
     case "run start": {
       const data = { itemId: v.item, executor: identity(v.executor, CLI_ACTOR), mode: v.mode ?? "independent" };
+      if (v.continues?.length && !v["new-item"]) fail("INVALID_COMMAND", "run start --continues 必須搭配 --new-item --group-title");
       if (v["new-item"]) {
         if (v.item !== undefined) fail("INVALID_COMMAND", "--new-item 與 --item 不可同時使用");
         if (!v.criterion) fail("INVALID_COMMAND", "--new-item 須附 --title 與 --criterion");
@@ -170,7 +212,8 @@ export function forkFlagEnvelope(operation, v, state) {
         needNext(v, "run start --new-item");
         requireGroup(v, state, "run start --new-item");
         delete data.itemId;
-        data.newItem = itemData(v, state);
+        if (v.continues?.length && v["group-title"] === undefined) fail("INVALID_COMMAND", "--continues 必須搭配 --group-title");
+        data.newItem = { ...itemData(v, state), ...(v.continues ? { continues: v.continues } : {}) };
       }
       if (v.id) data.id = v.id;
       if (v.label !== undefined) data.label = v.label;
@@ -186,12 +229,20 @@ export function forkFlagEnvelope(operation, v, state) {
       return { data: { ...(v.id ? { id: v.id } : {}), itemId: v.item, outcome: v.outcome ?? "success", ...one("summary"), evidence: v.evidence ? [v.evidence] : [],
         ...(v.attempt ? { attemptId: v.attempt } : {}), ...(v["spec-revision"] ? { specRevision: Number(v["spec-revision"]) } : {}), ...review(v) } };
     case "report ack": return v.settled ? { data: { settled: true, ...(v.id ? { id: v.id } : {}) } } : null;
+    case "report accept":
+    case "report reject":
+      if (v.round === undefined && v.via === undefined) return null;
+      if (v.round !== undefined && (operation === "report reject" || v.id !== undefined)) fail("INVALID_COMMAND", "--round 只搭配 report accept，且不與 --id 同用");
+      if (v.expect !== undefined && v.round === undefined) fail("INVALID_COMMAND", "--expect 只搭配 --round");
+      return { data: { ...(v.id !== undefined ? { id: v.id } : {}), ...(v.round !== undefined ? { round: v.round } : {}), ...(v.expect !== undefined ? { expect: v.expect.split(",").filter(Boolean) } : {}), by: v.by, ...(v.reason !== undefined ? { reason: v.reason } : {}), ...(v.via !== undefined ? { via: v.via } : {}) } };
+    case "item close": return { data: { id: v.id, evidence: v.evidence, ...(v.summary !== undefined ? { summary: v.summary } : {}) } };
     case "claim reconcile":
       if (!v.confirm === !v.void) fail("INVALID_COMMAND", "用法：task claim reconcile --id <claim> (--confirm --evidence <接手 transcript> | --void --authorization <授權 id> --reason <理由> | --void 結清無人接手的工作線交棒)");
       return { data: v.confirm ? { id: v.id, action: "confirm", ...(v.evidence !== undefined ? { evidence: path.resolve(v.evidence) } : {}) }
         : { id: v.id, action: "void", ...one("reason"), ...(v.authorization !== undefined ? { authorizationId: v.authorization } : {}) } };
     case "run abort": return { data: { id: v.id, reason: v.reason } };
     case "item regroup": return { data: {} };
+    case "item supersede": return { data: { from: v.from ?? [], into: v.into, merge: v.merge ?? [], move: v.move ?? [] } };
     case "rename": return { data: { title: v.title } };
     case "question ask": return { data: { text: v.text, options: v.option ?? [], ...(v.recommend !== undefined ? { recommendation: v.recommend } : {}), ...(v.source !== undefined ? { sourceRef: v.source } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "question answer": return { data: { id: v.id, answer: v.answer, ...answerOperations(v) } };
@@ -365,7 +416,7 @@ export function fitDisplay(value, max) {
   if (typeof value !== "string" || (displayWidth(value) <= max && !hasControl(value))) return { shown: value };
   return { shown: clipWidth(value, max), full: value };
 }
-const FULL_FIELDS = { items: [["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]], reports: [["summary", DISPLAY_LIMITS.summary]], questions: [["text", DISPLAY_LIMITS.questionText]] };
+const FULL_FIELDS = { items: [["title", DISPLAY_LIMITS.title], ["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]], lines: [["label", DISPLAY_LIMITS.label]], runs: [["label", DISPLAY_LIMITS.label]], reports: [["summary", DISPLAY_LIMITS.summary]], questions: [["text", DISPLAY_LIMITS.questionText]] };
 /** Sets `row[field]` to the panel copy of `value` and keeps the full wording only when it was cut. */
 export function putDisplay(row, field, value, max) {
   const { shown, full } = fitDisplay(value, max);
