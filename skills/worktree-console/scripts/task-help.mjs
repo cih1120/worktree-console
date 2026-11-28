@@ -3,8 +3,10 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
 每個寫入指令印一行 JSON；結束碼 2 表示已提交但產生畫面失敗，不要重試。完整說明：skills/task-writing/SKILL.md。
 
 讀取
+  status [--line <線名或 id>]（給 Hannah 的固定「狀況」範本，唯讀，原樣貼出）
   read | validate | digest [--section <名稱>] | snapshot | reconcile | notes-sync | outward list
   sweep [--class <類別>]（列出過時項目與處置指令，只讀）
+  archive [--yes]（把已結案題目與讀取用不到的舊事件搬到 history/；預設只預覽）
 項目（小項一定掛在大項底下）
   item add --title <名稱> --criterion <完成條件> --next <下一步> (--parent <大項>|--group-title <新大項名稱> [--continues <舊大項>…]) [--id <id>]
   item add --title <大項名稱> --group（只建空大項；沒帶 --criterion 也沒帶 --group 會被拒絕）
@@ -36,4 +38,5 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
 總指揮按鈕（console.mjs 頂層指令，只有綁定本任務的總指揮視窗能用）
   commander-say --text status|continue（送「狀況」／「繼續」，只收這兩個）
   commander-recommend --id <題>（用第一個待決題的建議選項回答；沒有建議或題目已變更就拒絕）
+  commander-next（在旁邊開下一任總指揮，讀正式與滾動交接較新的那份；本任不關）
 `;

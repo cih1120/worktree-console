@@ -1,13 +1,15 @@
 import { acceptable, acceptableUnder } from "./task-accept.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { checkMutation, normalize, readCommanderScope, scopeStatePath, targetFromTerminal } from "./commander-scope.mjs";
 import { consoleHome, isConsole, KEEPALIVE_TEXT, readKeepalive, watcherPrompt } from "./lib.mjs";
 import { KEEPALIVE_AFTER_MS, sessionEntries } from "./keepalive.mjs";
 import { readEntries } from "./log.mjs";
 import { readTask } from "./task-store.mjs";
+import { limitRelayDue, relayAllowed } from "./limit-relay.mjs";
+import { handoffFolder, latestHandoff } from "../../../hooks/handoff-rolling.mjs";
 
 const HOUR_MS = 60 * 60 * 1000;
 const HANDOFF_TIMEOUT_MS = 15 * 60 * 1000;
@@ -71,10 +73,15 @@ function blocked(ctx, now, kept) {
   if (kept) return "上游正在保溫或自動交棒，暫停操作";
   return null;
 }
+function entriesOf(ctx) {
+  if (!ctx.target) return [];
+  if (ctx.entries === undefined) ctx.entries = (ctx.agent?.transcript ? readEntries(ctx.agent.transcript) : sessionEntries({ path: ctx.target.cwd }, { handle: ctx.target.handle, agent: ctx.agent })) ?? [];
+  return ctx.entries;
+}
 function deadline(ctx) {
   if (!ctx.target) return null;
-  const entries = ctx.agent?.transcript ? readEntries(ctx.agent.transcript) : sessionEntries({ path: ctx.target.cwd }, { handle: ctx.target.handle, agent: ctx.agent });
-  const entry = entries.findLast((e) => e.type === "assistant" && !e.isSidechain && e.message?.usage && e.message.model !== "<synthetic>");
+  const entries = entriesOf(ctx);
+  const entry = entries?.findLast((e) => e.type === "assistant" && !e.isSidechain && e.message?.usage && e.message.model !== "<synthetic>");
   const at = typeof entry?.timestamp === "number" ? entry.timestamp : Date.parse(entry?.timestamp);
   return Number.isFinite(at) ? at + HOUR_MS : null;
 }
@@ -113,6 +120,38 @@ function answerViaCli(root, id, answer) {
   const run = spawnSync(process.execPath, [CONSOLE_SCRIPT, "task", "question", "answer", "--dir", root, "--id", id, "--answer", answer], { encoding: "utf8", timeout: 20000, killSignal: "SIGKILL" });
   if (run.status !== 0) throw new Error(`${run.stdout}${run.stderr}`.trim().split("\n").at(-1) || "回答失敗");
 }
+// A commander-open run takes longer than a panel command may (ready and delivery each wait up to a minute), so it runs
+// detached and the status reads its log: `terminal:` is a success, `commander-open 失敗` a refusal, nothing yet still opening.
+const NEXT_COOLDOWN_MS = 10 * 60 * 1000;
+function openNextViaCli(task, { notes, handoff, log }) {
+  const out = fs.openSync(log, "w");
+  try {
+    const child = spawn(process.execPath, [CONSOLE_SCRIPT, "commander-open", "--dir", task, ...(notes ? ["--notes", notes] : []), ...(handoff ? ["--handoff", handoff] : [])],
+      { detached: true, stdio: ["ignore", out, out] });
+    child.once("error", (error) => { try { fs.appendFileSync(log, `commander-open 失敗：啟動：${error.message}\n`); } catch {} });
+    child.unref();
+  } finally { fs.closeSync(out); }
+}
+// Ready and delivery each wait a minute; a run with no verdict well past that died without printing one.
+const NEXT_SILENT_MS = 5 * 60 * 1000;
+function nextOutcome(next, now = Date.now()) {
+  if (!next) return null;
+  let text = "";
+  try { text = fs.readFileSync(next.log, "utf8"); } catch {}
+  const pane = /^terminal: (\S+)$/m.exec(text)?.[1];
+  if (pane) return { ...next, state: "opened", pane, name: /^name: (.+)$/m.exec(text)?.[1] ?? null };
+  const failure = /^commander-open 失敗：(.+)$/m.exec(text)?.[1];
+  if (failure) return { ...next, state: "failed", reason: failure };
+  return now - next.at > NEXT_SILENT_MS ? { ...next, state: "failed", reason: `5 分鐘沒有結果，請看 ${next.log}` } : { ...next, state: "opening" };
+}
+function nextBlocked(state, now, reason, handoff) {
+  if (reason) return reason;
+  if (handoff && ["sent", "writing"].includes(handoff.state)) return "交接文件撰寫中，寫完再開";
+  const next = nextOutcome(state.next, now);
+  if (next?.state === "opening") return "下一任開啟中";
+  if (next?.state === "opened" && now - next.at < NEXT_COOLDOWN_MS) return `${clock(next.at)} 已開下一任（${next.pane}）`;
+  return null;
+}
 function view(ctx, state, now, kept) {
   const until = deadline(ctx);
   const reason = blocked(ctx, now, kept);
@@ -124,11 +163,13 @@ function view(ctx, state, now, kept) {
     sayBlocked: reason || (state.sayStopAt !== undefined && state.sayStopAt === ctx.agent?.stateStartedAt ? "這次停下已送出，不重送" : null),
     recommend: recommendOf(ctx),
     handoff: confirmed(state.handoff, now),
+    nextBlocked: nextBlocked(state, now, reason, confirmed(state.handoff, now)),
+    next: nextOutcome(state.next, now),
     lastAction: state.lastAction ?? null,
   };
 }
 
-export async function commanderAction(manager, kind = "status", { pin, say, questionId, answer, round, reportId, expect, runTask, now = Date.now(), deliver, snapshot } = {}) {
+export async function commanderAction(manager, kind = "status", { pin, say, questionId, answer, round, reportId, expect, runTask, openNext, now = Date.now(), deliver, snapshot } = {}) {
   const ctx = commanderContext(manager, kind === "poll" ? snapshot : undefined);
   if (ctx.reason) return { ok: false, reason: ctx.reason };
   const file = scopeStatePath(consoleHome(), "commander-actions.json", ctx.scope);
@@ -140,7 +181,8 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
   }
   try {
     const stored = read(file);
-    const state = stored.sessionId === ctx.sessionId ? stored : { sessionId: ctx.sessionId };
+    // The limit relay's attempts outlive a session id change, so a resumed or re-synced commander does not open a second one.
+    const state = stored.sessionId === ctx.sessionId ? stored : { sessionId: ctx.sessionId, ...(stored.relay ? { relay: stored.relay } : {}) };
     const kept = readKeepalive(ctx.scope)[ctx.target.paneKey];
     if (state.lastAction?.ok === null) {
       state.lastAction = { ...state.lastAction, ok: false, state: "uncertain", reason: "結果不明", resolvedAt: now };
@@ -154,15 +196,26 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
     }
     let current = view(ctx, state, now, kept);
     if (state.pingStopAt !== undefined && state.pingStopAt === ctx.agent?.stateStartedAt) current.pingBlocked ||= "這次停下已送出 Ping，結果不明時不重送";
+    let relay = null;
     if (kind === "poll") {
-      if (!state.pin || current.pingBlocked || kept || watcherPrompt(ctx.agent?.prompt)
-        || typeof ctx.agent?.stateStartedAt !== "number" || now - ctx.agent.stateStartedAt < KEEPALIVE_AFTER_MS
-        || state.pingAttemptStopAt === ctx.agent.stateStartedAt) return { ok: true, ...current };
-      kind = "ping";
+      const stop = limitRelayDue(entriesOf(ctx), now);
+      relay = stop && !current.nextBlocked && relayAllowed(stop, { attempt: state.relay, manual: state.next }, now, nextOutcome) ? stop : null;
+      if (relay) {
+        const tries = state.relay?.resetAt === relay.resetAt ? state.relay.tries + 1 : 1;
+        state.relay = { resetAt: relay.resetAt, tries, at: now, log: null };
+        save(file, state);
+        kind = "next";
+      }
+      else {
+        if (!state.pin || current.pingBlocked || kept || watcherPrompt(ctx.agent?.prompt)
+          || typeof ctx.agent?.stateStartedAt !== "number" || now - ctx.agent.stateStartedAt < KEEPALIVE_AFTER_MS
+          || state.pingAttemptStopAt === ctx.agent.stateStartedAt) return { ok: true, ...current };
+        kind = "ping";
+      }
     }
     if (kind === "status") return { ok: true, ...current };
     const fail = (reason) => {
-      state.lastAction = { kind, at: now, ok: false, reason };
+      state.lastAction = { kind, at: now, ok: false, reason, ...(relay ? { auto: "limit" } : {}) };
       save(file, state);
       return { ok: false, ...view(ctx, state, now, kept), reason };
     };
@@ -210,6 +263,25 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
       try { (answer ?? answerViaCli)(ctx.scope.task, again.id, again.answer); }
       catch (e) { return fail(e.message); }
       state.lastAction = { kind, at: now, ok: true, reason: null };
+      save(file, state);
+      return { ok: true, ...view(ctx, state, now, kept) };
+    }
+    // Opens the next commander beside this one, on the newer of the formal and rolling handoffs; this one is never closed.
+    if (kind === "next") {
+      if (current.nextBlocked) return fail(current.nextBlocked);
+      const fresh = commanderContext(manager);
+      if (fresh.reason || fresh.scope.key !== ctx.scope.key || fresh.sessionId !== ctx.sessionId) return fail(fresh.reason || "總指揮 session 身分已變更");
+      const decision = checkMutation(manager, { handle: ctx.target.handle }, { sessionId: ctx.sessionId });
+      if (!decision.ok) return fail(decision.reason);
+      const task = ctx.scope.task;
+      const folder = handoffFolder(task);
+      const handoff = latestHandoff(folder)?.file ?? null;
+      const log = scopeStatePath(consoleHome(), "commander-next.log", ctx.scope);
+      try { (openNext ?? openNextViaCli)(task, { notes: folder !== task ? folder : undefined, handoff, log }); }
+      catch (e) { return fail(e.message); }
+      state.next = { at: now, log, handoff, ...(relay ? { auto: "limit" } : {}) };
+      if (relay) state.relay.log = log;
+      state.lastAction = { kind, at: now, ok: true, reason: null, ...(relay ? { auto: "limit" } : {}) };
       save(file, state);
       return { ok: true, ...view(ctx, state, now, kept) };
     }
