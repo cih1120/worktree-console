@@ -5,6 +5,7 @@ import { noteFolderCandidates, taskIdentity } from "../skills/worktree-console/s
 import { readTask } from "../skills/worktree-console/scripts/task-store.mjs";
 import { clip, conversation, gitStatus, realPrompt, textOf } from "./auto-handoff.mjs";
 import { backgroundItems } from "./handoff-background.mjs";
+import { openQuestionLines } from "../skills/worktree-console/scripts/task-handoff-doc.mjs";
 
 export const ROLLING_NAME = "handoff-rolling.md";
 const HANDOFF = /^handoff-v(\d+)(?:-.*)?\.md$/;
@@ -92,6 +93,10 @@ export function rollingNote({ entries, cwd, task, session, pane, transcript, now
     "## Hannah 最後一句原話",
     "",
     words ? clip(words, 2000) : "（找不到）",
+    "",
+    "## 待 Hannah（照抄任務狀態的題目卡）",
+    "",
+    ...(state ? openQuestionLines(state) : ["（讀不到任務狀態）"]),
     "",
     "## 還在跑的背景工作",
     "",

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { makeTask, cli } from "./fixtures/task-cli.mjs";
+import { makeTask, cli, cardFlags } from "./fixtures/task-cli.mjs";
 import { archiveTask, archivePlan, ARCHIVE_FORMAT } from "../skills/worktree-console/scripts/task-archive.mjs";
 import { atomicWrite, readTask } from "../skills/worktree-console/scripts/task-store.mjs";
 import { validateTaskState } from "../skills/worktree-console/scripts/task-schema.mjs";
@@ -38,7 +38,7 @@ function buildTemplate() {
   ok(cli(task, ["report", "accept", "--id", r1.id, "--by", "Hannah"]));
   ok(cli(task, ["report", "ack", "--id", r2.id]));
   ok(cli(task, ["run", "start", "--item", "c3", "--id", "run-1", "--executor", "codex:w1", "--mode", "independent", "--next", "等結果"]));
-  for (const id of ["q-old", "q-ref", "q-new", "q-open"]) ok(cli(task, ["question", "ask", "--id", id, "--text", `問題 ${id}`, "--option", "好", "--option", "不好"]));
+  for (const id of ["q-old", "q-ref", "q-new", "q-open"]) ok(cli(task, ["question", "ask", "--id", id, "--text", `問題 ${id}`, "--option", "好", "--option", "不好", ...cardFlags(2)]));
   for (const id of ["q-old", "q-ref", "q-new"]) ok(cli(task, ["question", "answer", "--id", id, "--answer", "好"]));
   ok(cli(task, ["decision", "record", "--text", "照 q-ref 的回答做", "--source", "question:q-ref"]));
 

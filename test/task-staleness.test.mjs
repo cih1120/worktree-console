@@ -11,6 +11,9 @@ const touch = (id, days) => ({ id: `e-${id}-${days}`, revision: 1, entity: { typ
 function state(items, { events = [], reports = [], questions = [], runs = [], created = 60 } = {}) {
   return { title: "過時", revision: 9, createdAt: daysAgo(created), items, events, reports, questions, runs, lines: [], claims: [] };
 }
+// A complete, freshly asked question: it names Hannah's item without being stale itself.
+const freshQuestion = (id, extra = {}) => ({ id, status: "open", text: "要驗收嗎？", subject: "某項工作", situation: "已經做完", ifUnanswered: "照現況繼續", options: [], ...extra });
+const askedEvent = (id, days = 0.1) => ({ id: `e-ask-${id}`, revision: 1, entity: { type: "question", id }, occurredAt: daysAgo(days), command: "question ask", result: { id } });
 const classes = (s) => Object.fromEntries(staleItems(s, NOW).map((entry) => [entry.id, entry.cls]));
 
 test("each class is found once, in priority order, with commands naming the item", () => {
@@ -25,7 +28,9 @@ test("each class is found once, in priority order, with commands naming the item
   assert.deepEqual(classes(s), { "g-empty": "empty-group", "rev-c": "review-overdue", "rev-h": "review-overdue", revisit: "revisit-passed", self: "self-started-idle", old: "queued-long" });
   const byId = Object.fromEntries(staleItems(s, NOW).map((entry) => [entry.id, entry]));
   assert.match(byId["rev-c"].commands[0], /^report accept --id r1 --by 總指揮$/);
-  assert.match(byId["rev-h"].commands[0], /^question ask --item rev-h /);
+  assert.match(byId["rev-h"].commands[0], /^item update --id rev-h --next /);
+  assert.ok(byId["rev-h"].commands.every((command) => !command.startsWith("question ask")), "不再叫人為驗收另開題目");
+  assert.match(byId["rev-h"].commands[1], /不另開題目/);
   assert.match(byId.revisit.commands[0], /^item park --id revisit --reason /);
   assert.equal(byId.old.ageDays, 60);
   assert.deepEqual(staleItems(s, NOW).map((entry) => entry.cls).slice(0, 3), ["empty-group", "review-overdue", "review-overdue"]);
@@ -45,8 +50,8 @@ test("paused, recently touched, asked-about and running items are not stale", ()
     leaf("noisy", "queued", { nextAction: "step10/11 併入，2/3 項，v1.2/3" }),
     leaf("done", "done"), leaf("gone", "cancelled"),
   ], {
-    events: [touch("child", 1), touch("g-new", 0.01), touch("fresh", 2), touch("noisy", 1)],
-    questions: [{ id: "q", status: "open", text: "驗收？", affectedItemIds: ["asked"] }],
+    events: [touch("child", 1), touch("g-new", 0.01), touch("fresh", 2), touch("noisy", 1), askedEvent("q")],
+    questions: [freshQuestion("q", { affectedItemIds: ["asked"] })],
     runs: [{ id: "run-1", itemId: "run", status: "running", startedAt: daysAgo(9) }],
   });
   assert.deepEqual(classes(s), {});
@@ -58,10 +63,32 @@ test("回頭日已過只看 revisitAt：已被提問、停泊、外派中的不�
     leaf("asked", "waiting", { revisitAt: daysAgo(2), nextAction: "等回覆" }),
     leaf("parked", "parked", { revisitAt: daysAgo(2) }),
     leaf("running", "doing", { revisitAt: daysAgo(2) }),
-  ], { questions: [{ id: "q", status: "open", affectedItemIds: ["asked"] }], runs: [{ id: "r", itemId: "running", status: "running", startedAt: daysAgo(1) }] });
+  ], { events: [askedEvent("q")], questions: [freshQuestion("q", { affectedItemIds: ["asked"] })], runs: [{ id: "r", itemId: "running", status: "running", startedAt: daysAgo(1) }] });
   assert.deepEqual(classes(s), { overdue: "revisit-passed" });
   const entry = staleItems(s, NOW)[0];
   assert.deepEqual(entry.commands, ["item resume --id overdue --next <下一步>", "item wait --id overdue --on <在等誰> --until <ISO 時間>"]);
+});
+
+test("開著的題目也會過時：交棒已作廢、寫不完整、放超過三天各一類，接在項目類別之後", () => {
+  const s = state([leaf("old", "queued")], {
+    events: [askedEvent("fresh"), askedEvent("incomplete"), askedEvent("aged", 5), askedEvent("claim-aaaaaaaaaaaa")],
+    questions: [
+      freshQuestion("fresh"),
+      { id: "incomplete", status: "open", text: "缺欄位的題目", options: [] },
+      freshQuestion("aged"),
+      freshQuestion("claim-aaaaaaaaaaaa", { text: "這筆交棒一直沒有確認接手，要作廢還是先查接手紀錄？" }),
+      freshQuestion("answered", { status: "answered" }),
+    ],
+  });
+  s.claims = [{ id: "aaaaaaaaaaaa-0000", phase: "void" }];
+  const found = staleItems(s, NOW);
+  assert.deepEqual(found.map((entry) => [entry.id, entry.cls, Boolean(entry.question)]),
+    [["old", "queued-long", false], ["claim-aaaaaaaaaaaa", "question-moot", true], ["incomplete", "question-incomplete", true], ["aged", "question-old", true]]);
+  const byId = Object.fromEntries(found.map((entry) => [entry.id, entry]));
+  assert.match(byId["claim-aaaaaaaaaaaa"].commands[0], /^question withdraw --id claim-aaaaaaaaaaaa --reason '交棒已作廢'$/);
+  assert.match(byId.incomplete.commands[0], /缺 --subject、--situation、--if-unanswered/);
+  assert.match(byId.aged.commands[0], /^question answer --id aged /);
+  assert.equal(byId.aged.ageDays, 5);
 });
 
 test("報告之間沒有取代關係的欄位，所以不猜「已有新版」：同線或同資料夾的後來報告都不讓舊的待驗收變過時", () => {

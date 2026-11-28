@@ -2,6 +2,7 @@ import "./fixtures/isolate-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { STATE, NOW } from "./fixtures/task-status/state.mjs";
@@ -11,7 +12,7 @@ import { makeTask, cli } from "./fixtures/task-cli.mjs";
 const golden = (name) => fs.readFileSync(fileURLToPath(new URL(`./fixtures/task-status/${name}`, import.meta.url)), "utf8").replace(/\n$/, "");
 const receipts = [{ line: "panel-1127", handle: "w1:p7", session: "sess-worker-1", gen: 2, worktree: "/wt/panel" }];
 
-test("狀況範本：段落順序固定、名稱在前代號在後、全文、obsidian 連結（golden）", () => {
+test("狀況範本：段落順序固定、第二行一句總結、題目印整張卡、不印內部編號、obsidian 連結（golden）", () => {
   assert.equal(statusView(STATE, { notes: "/notes/任務", now: NOW }), golden("status.golden.md"));
 });
 
@@ -27,7 +28,7 @@ test("沒登記在狀態裡的線，靠外派執行者名稱與報告資料夾�
   for (const item of state.items) delete item.lineId;
   const view = lineView(state, "panel-1127", { notes: "/notes/任務", now: NOW, receipts });
   assert.match(view, /^# 📍 panel-1127 狀況｜\d\d-\d\d \d\d:\d\d\n/);
-  assert.match(view, /- worker：分頁 w1:p7/);
+  assert.match(view, /- worker：分頁開著/);
   assert.match(view, /- 外派：herdr:panel-1127 已跑 1 小時/);
   assert.match(view, /- 最新報告：\[panel-1127\/report\.md\]/);
   assert.equal(lineView(state, "no-such-line", { notes: "/n", now: NOW }), null);
@@ -38,7 +39,7 @@ test("等你永遠不截；在跑列不把開派者的分頁當成 worker 分頁
   state.questions.push(...Array.from({ length: 30 }, (_, i) => ({ id: `q-many-${i}`, status: "open", text: `第 ${i} 題`, options: [] })));
   const view = statusView(state, { notes: "/n", now: NOW });
   assert.match(view, /\*\*等你（33）\*\*/);
-  assert.match(view, /31\. 第 29 題/);
+  assert.match(view, /31\. 【要你回答】第 29 題/);
   assert.doesNotMatch(view, /w1:commander/);
 });
 
@@ -49,11 +50,68 @@ test("task status 只讀：狀態檔一個位元組都不變，找不到線時�
   const views = fs.readdirSync(task.root).map((name) => [name, fs.statSync(path.join(task.root, name)).mtimeMs]);
   const shown = cli(task, ["status"]);
   assert.equal(shown.status, 0, shown.stderr);
-  assert.match(shown.stdout, /^# 📍 狀況｜指令測試任務｜\d\d-\d\d \d\d:\d\d\n版次 \d+\n/);
+  assert.match(shown.stdout, /^# 📍 狀況｜指令測試任務｜\d\d-\d\d \d\d:\d\d\n現在沒有等你的事。\n版次 \d+\n/);
   assert.match(shown.stdout, /\*\*等你（0）\*\*\n沒有。/);
   const missing = cli(task, ["status", "--line", "nope"]);
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /找不到工作線「nope」/);
   assert.deepEqual(fs.readFileSync(file), before);
   assert.deepEqual(fs.readdirSync(task.root).map((name) => [name, fs.statSync(path.join(task.root, name)).mtimeMs]), views);
+});
+
+test("給 Hannah 看的狀況不印內部編號；--ids 才在（）附上給總指揮用", () => {
+  const plain = statusView(STATE, { notes: "/n", now: NOW });
+  assert.doesNotMatch(plain.replace(/\(obsidian:[^)]*\)/g, ""), /（[0-9a-z-]{8}）/);
+  const tagged = statusView(STATE, { notes: "/n", now: NOW, ids: true });
+  assert.match(tagged, /【要你決定】未確認的交棒：作廢還是先查？（q-claim-）/);
+  assert.match(tagged, /下一步：等 worker 交報告（run-0000）/);
+});
+
+test("寫完整的題目在狀況裡是整張題目卡：對象、現況、每個選項的後果、不回答的話", () => {
+  const state = structuredClone(STATE);
+  state.questions = [{ id: "q-full", status: "open", subject: "修改報工紀錄", text: "前端比後端早一天到期，先用墊片上線還是前端延後？", situation: "前端 Due 12-14；後端兩張 Due 12-15",
+    options: ["先用墊片上線", "前端延到 12-15"], consequences: ["12-14 照上，後端好了再拆墊片", "不用墊片，晚一天上"], recommendation: "先用墊片上線", ifUnanswered: "照建議做，12-13 開始寫墊片", affectedItemIds: [] }];
+  const view = statusView(state, { notes: "/n", now: NOW });
+  assert.match(view, /1\. 【要你決定】修改報工紀錄：前端比後端早一天到期，先用墊片上線還是前端延後？\n   現況：前端 Due 12-14；後端兩張 Due 12-15\n   要選：\n     a\. 先用墊片上線（建議） — 12-14 照上，後端好了再拆墊片\n     b\. 前端延到 12-15 — 不用墊片，晚一天上\n   不回答的話：照建議做，12-13 開始寫墊片/);
+});
+
+test("要你驗收去重：同一大項或同一份證據只一列，新版報告取代舊版，總指揮驗收的步驟不列", () => {
+  const state = structuredClone(STATE);
+  const base = state.items.find((item) => item.status === "review" && item.review?.reviewer === "Hannah");
+  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
+  const leaf = (id, parentId, reportId, hours, reviewer = "Hannah") => ({ ...structuredClone(base), id, parentId, lineId: undefined, title: id, titleFull: undefined, review: { ...base.review, reviewer, reportId, requestedAt: at(hours) } });
+  state.items.push({ ...structuredClone(state.items.find((item) => item.kind === "group")), id: "g-page", title: "回壓交期頁", parentId: undefined, lineId: undefined },
+    leaf("第一版", "g-page", "rp-1", 30), leaf("第二版", "g-page", "rp-2", 5),
+    leaf("登入頁 A", base.parentId, "rp-3", 20), leaf("登入頁 B", "g-other", "rp-4", 2), leaf("偵察：票狀態", base.parentId, "rp-5", 10, "總指揮"));
+  state.items.push({ ...structuredClone(state.items.find((item) => item.kind === "group")), id: "g-other", title: "另一個大項", parentId: undefined, lineId: undefined });
+  const report = (id, itemId, file) => ({ ...structuredClone(state.reports[0]), id, itemId, evidence: [file], summary: undefined, summaryFull: undefined });
+  state.reports.push(report("rp-1", "第一版", "/n/page-1.md"), report("rp-2", "第二版", "/n/page-2.md"), report("rp-3", "登入頁 A", "/n/login.md"), report("rp-4", "登入頁 B", "/n/login.md"), report("rp-5", "偵察：票狀態", "/n/scout.md"));
+  const view = statusView(state, { notes: "/n", now: NOW });
+  const accept = view.split("*要你驗收")[1].split("*要你看一眼")[0];
+  assert.equal((accept.match(/^\d+\. /gm) ?? []).length, 2 + 1 - 1, accept);
+  assert.match(accept, /回壓交期頁｜看：\[n\/page-2\.md\].*一起驗：第一版（\[n\/page-1\.md\]/);
+  assert.match(accept, /新版取代舊版 1 份/);
+  assert.doesNotMatch(accept, /偵察：票狀態/);
+});
+
+test("交接照抄段：待 Hannah 的題目卡、policy.md 的不做與要她點頭、在途外派，原文不改寫", async (t) => {
+  const { handoffDoc } = await import("../skills/worktree-console/scripts/task-handoff-doc.mjs");
+  const notes = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "wtc-notes-"));
+  t.after(() => fs.rmSync(notes, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(notes, "policy.md"), "# policy\n\n## 每次都要她當下點頭\n- 併進 main。（2026-10-07）\n\n## 給後端\n- 不抄這段\n\n## 不做\n- 不 pkill。\n");
+  const doc = handoffDoc(STATE, { notes, now: NOW });
+  assert.match(doc, /## 待 Hannah（照抄任務狀態的題目卡）\n\n1\. 【要你決定】未確認的交棒：作廢還是先查？\n   現況：/);
+  assert.match(doc, /### 每次都要她當下點頭\n- 併進 main。（2026-10-07）\n\n### 不做\n- 不 pkill。/);
+  assert.doesNotMatch(doc, /不抄這段/);
+  assert.match(doc, /## 在途（外派紀錄）\n\n- panel-1127：滾動交接|## 在途（外派紀錄）\n\n- 滾動交接/);
+});
+
+test("主動回報範本：第二行永遠是「要你」，做完只列這段時間內交件或驗收的項目", async () => {
+  const { briefView } = await import("../skills/worktree-console/scripts/task-handoff-doc.mjs");
+  const brief = briefView(STATE, { since: 0, now: NOW });
+  const [head, second] = brief.split("\n");
+  assert.equal(head, "# ✅ 回報｜<一句話：這輪做完什麼>");
+  assert.match(second, /^要你：\d+ 件，見下$/);
+  assert.match(brief, /\*\*在跑（2）\*\*/);
+  assert.match(briefView(STATE, { since: NOW + 1, now: NOW }), /\*\*做完（0）\*\*\n沒有。/);
 });

@@ -2723,8 +2723,8 @@ const demoPanel = (extra: object = {}) => ({
   timelineRows: [{ id: 'e1', time: '13:10', text: 'Herdr tidy · 驗收通過' }, { id: 'e2', time: '13:25', text: 'store 交易 · 交付' }],
   buckets: {
     attention: [
-      { key: 'panel', kind: 'waiting', name: 'fork panel v2', sessionId: null },
-      { key: 'install', kind: 'permission', name: 'Ghostty 安裝版更新', sessionId: null },
+      { key: 'panel', kind: 'waiting', group: 'glance', name: '要看一眼｜fork panel v2｜分頁開著選單', sessionId: null },
+      { key: 'install', kind: 'permission', group: 'glance', name: '要看一眼｜Ghostty 安裝版更新｜分頁在等你授權', sessionId: null },
     ],
     lines: [
       { key: 'line:m1', name: 'task-state M1', state: 'working', detail: '完成傳播 · ETA 20 分', executor: 'Codex', at: minutesAgo(3), progress: { done: 1, total: 3 } },
@@ -2770,9 +2770,9 @@ test('工作線 46 欄：待決框、三個區段與卡片列照 demo 逐列相�
   const { ui } = await demoUi($, on, 46, 40)
   expect(await rowText(ui, 'task-header')).toBe(`▐✷ claude-personal▌                 更新 ${new Date(demoNow).toTimeString().slice(0, 5)}`)
   expect(await rowText(ui, 'tabs')).toBe(' │ ⋄ 工作線 ⋄ │     待辦 4')
-  expect(await rowText(ui, 'task-pending-row:0')).toBe('│◊ 待回答 fork panel v2│')
-  expect(await rowText(ui, 'task-pending-row:1')).toBe('│⊛ 待授權 Ghostty 安裝版更新│')
-  expect(await rowText(ui, 'task-pending')).toBe(`╭ ⋄ 待決 · 2 ${'─'.repeat(32)}╮`)
+  expect(await rowText(ui, 'task-pending-row:0')).toBe('│◊ 要看一眼｜fork panel v2｜分頁開著選單│')
+  expect(await rowText(ui, 'task-pending-row:1')).toBe('│⊛ 要看一眼｜Ghostty 安裝版更新｜分頁在等你…│')
+  expect(await rowText(ui, 'task-pending')).toBe(`╭ ⋄ 待決 · 要看一眼 2 ${'─'.repeat(23)}╮`)
   expect(await rowText(ui, 'task-pending-end')).toBe(`╰ 看問題 9  ·  先放後面 8 ${'─'.repeat(19)}╯`)
   expect(await rowText(ui, 'task-label:進行中')).toBe(`\n⋄ 進行中 ${'╌'.repeat(36)}`.replace(/^\n/, ''))
   expect(await rowText(ui, 'task-row:lines:0')).toBe(' ✳ 工作中 task-state M1 · Codex          3 分')
@@ -2809,8 +2809,8 @@ test('顏色與粗細：狀態詞各依狀態上色、卡片底 S1／選中 SEL�
   expect(await colorOf('未確認 ')).toBe(BOARD_THEME.blocked)
   expect(await colorOf('外派中 ')).toBe(BOARD_THEME.busy)
   expect(await colorOf('中斷　 ')).toBe(BOARD_THEME.error)
-  expect(await colorOf('待回答 ')).toBe(BOARD_THEME.waiting)
-  expect(await colorOf('待授權 ')).toBe(BOARD_THEME.blocked)
+  expect(await colorOf('◊ ')).toBe(BOARD_THEME.waiting)
+  expect(await colorOf('⊛ ')).toBe(BOARD_THEME.blocked)
   const card = (await ui.find({ key: 'task-card:lines:0' }))!
   const other = (await ui.find({ key: 'task-card:lines:1' }))!
   expect(card.props.backgroundColor).toBe(BOARD_THEME.SEL)
@@ -2834,11 +2834,30 @@ test('待決框：看問題 9 與先放後面 8 都在框的下緣', async ($, o
   await ui.unmount()
 })
 
-test('待決框：只剩一則任務狀態題時沒有 8，按 9 把完整題目通知出來', async ($, on) => {
-  const { ui, w } = await demoUi($, on, 46, 40, {}, { buckets: { ...demoPanel().buckets, attention: [{ key: 'question:q', kind: 'question', name: '要不要合併？', sessionId: null }] } })
+test('待決框：只剩一則任務狀態題時沒有 8，按 9 經 focus-show 印出完整題目卡，不經過模型', async ($, on) => {
+  const card = ['【要你決定】修改報工紀錄：先用墊片上線還是前端延後？', '現況：前端 12-14、後端 12-15', '要選：', '  a. 先用墊片上線（建議） — 照日期上', '  b. 前端延後 — 晚一天', '不回答的話：照建議做']
+  const attention = [{ key: 'question:q', kind: 'question', group: 'answer', name: '要選｜修改報工紀錄：先用墊片上線還是前端延後？｜建議 先用墊片上線', card, sessionId: null }]
+  const { ui, w } = await demoUi($, on, 46, 40, {}, { buckets: { ...demoPanel().buckets, attention } })
   expect(await ui.find({ key: 'pending-later' })).toBeUndefined()
   await ui.press({ key: 'pending-show' })
-  expect(w.toasts).toContain('要不要合併？')
+  expect(w.shown).toEqual(['待決'])
+  expect(w.writes[`${HOME}/show/${encodeURIComponent('待決')}.md`]).toBe(['## 要回答（1）', '', `1. ${card[0]}`, ...card.slice(1).map(line => `   ${line}`)].join('\n'))
+  expect(w.toasts).toEqual([])
+  await ui.unmount()
+})
+
+test('待決框：標頭依三組計數，要驗收列用 ⍚，列文字就是共用列格式', async ($, on) => {
+  const attention = [
+    { key: 'question:q', kind: 'question', group: 'answer', name: '要選｜修改報工紀錄：墊片還是延後？｜建議 墊片', card: ['【要你決定】修改報工紀錄：墊片還是延後？'], sessionId: null },
+    { key: 'accept:a', kind: 'accept', group: 'accept', name: '要驗收｜回壓交期頁｜2 項一起驗｜等了 3 天', card: ['【要你驗收】回壓交期頁'], sessionId: null },
+    { key: 'glance:g', kind: 'glance', group: 'glance', name: '要看一眼｜帳戶：搬家帳戶｜等 Hannah 登入', card: ['【要你看一眼】帳戶：搬家帳戶'], sessionId: null },
+  ]
+  const { ui } = await demoUi($, on, 80, 40, {}, { buckets: { ...demoPanel().buckets, attention } })
+  expect(await rowText(ui, 'task-pending')).toMatch(/^╭ ⋄ 待決 · 要回答 1 · 要驗收 1 · 要看一眼 1 ─+╮$/)
+  expect(await rowText(ui, 'task-pending-row:0')).toBe('│◊ 要選｜修改報工紀錄：墊片還是延後？｜建議 墊片│')
+  expect(await rowText(ui, 'task-pending-row:1')).toBe('│⍚ 要驗收｜回壓交期頁｜2 項一起驗｜等了 3 天│')
+  expect(await rowText(ui, 'task-pending-row:2')).toBe('│◊ 要看一眼｜帳戶：搬家帳戶｜等 Hannah 登入│')
+  expect((await textNode(ui, '⍚ ')).props.color).toBe(BOARD_THEME.self)
   await ui.unmount()
 })
 

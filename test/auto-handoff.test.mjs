@@ -507,3 +507,45 @@ test("離線仍允許手動交棒", async () => {
   s.run("stop");
   assert.ok(await closed(s));
 });
+
+// Fable review fix 5 (2026-11-28): a session that relayed by hand gets no second, automatic successor.
+test("已手動交接（spawn-handoff relay 印出收據）的 session 到門檻也不再自動交棒，只提示一次", () => {
+  const relay = { type: "assistant", uuid: `a${++uuid}`, message: { role: "assistant", model: HAIKU, content: [{ type: "tool_use", id: "tu-relay", name: "Bash", input: { command: '"$HOME/.claude/spawn-handoff.sh" relay /notes/handoff-v98.md /notes 98 報工總指揮' } }], usage: { input_tokens: 3, cache_creation_input_tokens: 1000, cache_read_input_tokens: 140_000, output_tokens: 50 } } };
+  const receipt = { type: "user", uuid: `u${++uuid}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-relay", content: "handoff-receipt mode=relay gen=98 title=\"報工總指揮\" handle=w1:p2" }] } };
+  const s = scenario([user("交接"), relay, receipt, reply(HAIKU, 150_000)], { config: ON });
+  const first = s.run("stop");
+  assert.match(first.out, /已手動交接/);
+  assert.notEqual(first.json?.decision, "block");
+  assert.equal(s.run("stop").out, "", "the notice is said once");
+  assert.deepEqual(s.calls(), []);
+  const failed = scenario([user("交接"), relay, { ...receipt, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-relay", is_error: true, content: "relay 前置檢查失敗" }] } }, reply(HAIKU, 150_000)], { config: ON });
+  assert.equal(failed.run("stop").json.decision, "block", "a relay that printed no receipt does not count");
+});
+
+test("5 小時額度已用 85% 以上：自動交棒寫完說明就停、先不開接班對話；額度回落後下一次停下照常交棒", async () => {
+  const file = path.join(tmp, `quota-${seq}.json`);
+  fs.writeFileSync(file, JSON.stringify({ at: Math.floor(Date.now() / 1000), five_hour: 91 }));
+  const s = scenario([user("做事"), reply(HAIKU, 150_000)], { config: ON, env: { WORKTREE_CONSOLE_RATE_LIMITS: file } });
+  assert.equal(s.run("stop").json.decision, "block");
+  writeNote(s);
+  assert.match(s.run("stop").out, /額度已用 91%.*不開接班對話/);
+  assert.deepEqual(s.calls(), []);
+  assert.deepEqual([s.event().status, s.event().held, s.event().quota], ["held", "quota", 91]);
+  assert.equal(s.run("stop").out, "", "the hold is said once");
+  assert.deepEqual(s.calls(), []);
+  // The quota drops: the next stop opens the successor from the same note; the session was never muted.
+  fs.writeFileSync(file, JSON.stringify({ at: Math.floor(Date.now() / 1000), five_hour: 40 }));
+  s.run("stop");
+  assert.ok(await closed(s), "handed off once the quota is back");
+});
+
+test("只存文件（doc）留下的交接標記不算手動交接：之後到門檻照常自動交棒", () => {
+  const receipts = path.join(tmp, `receipts-${seq}`);
+  fs.mkdirSync(receipts, { recursive: true });
+  const s = scenario([user("做事"), reply(HAIKU, 150_000)], { config: ON, env: { COMMANDER_RECEIPTS_DIR: receipts } });
+  fs.writeFileSync(path.join(receipts, `${s.session}.handed-off`), "handoff-receipt mode=doc gen=- title=\"-\" handle=w1:p2 tokens=120000 session=x\n");
+  assert.equal(s.run("stop").json.decision, "block", "a doc marker does not mute the automatic handoff");
+  const r = scenario([user("做事"), reply(HAIKU, 150_000)], { config: ON, env: { COMMANDER_RECEIPTS_DIR: receipts } });
+  fs.writeFileSync(path.join(receipts, `${r.session}.handed-off`), "handoff-receipt mode=relay gen=3 title=\"x\" handle=w1:p2\n");
+  assert.match(r.run("stop").out, /已手動交接/);
+});

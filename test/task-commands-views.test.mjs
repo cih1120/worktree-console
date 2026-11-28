@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { effectiveLineId } from "../skills/worktree-console/scripts/task-fork-lines.mjs";
-import { makeTask, cli, read } from "./fixtures/task-cli.mjs";
+import { makeTask, cli, read, cardFlags } from "./fixtures/task-cli.mjs";
 import { readTaskFolder } from "../skills/worktree-console/scripts/task-board.mjs";
 import { taskBoardModel } from "../skills/worktree-console/scripts/task-view.mjs";
 
@@ -13,8 +13,13 @@ const setConfig = (task, config) => fs.writeFileSync(file(task, ".console/config
 
 test("pending view lists options and recommendation of an open question", (t) => {
   const task = makeTask(t);
-  cli(task, ["question", "ask", "--text", "要先修哪一段", "--option", "登入", "--option", "結帳", "--recommend", "登入", "--id", "q1"]);
-  assert.match(read(file(task, "pending-hannah.md")), /選項：登入 \/ 結帳/);
+  cli(task, ["question", "ask", "--text", "要先修哪一段", "--option", "登入", "--option", "結帳", "--recommend", "登入", ...cardFlags(2, { subject: "登入與結帳" }), "--id", "q1"]);
+  const view = read(file(task, "pending-hannah.md"));
+  assert.match(view, /【要你決定】登入與結帳：要先修哪一段/);
+  assert.match(view, /a\. 登入（建議） — 選第 1 個的後果/);
+  assert.match(view, /b\. 結帳 — 選第 2 個的後果/);
+  assert.match(view, /不回答的話：照建議做/);
+  assert.doesNotMatch(view, /q1/);
 });
 
 test("decision supersede removes the old one from the generated view and keeps it in state", (t) => {
@@ -35,7 +40,7 @@ test("configured pending file name and title are honoured", (t) => {
   const task = makeTask(t);
   for (const name of ["pending-hannah.md", "decisions.md"]) fs.rmSync(file(task, name));
   setConfig(task, { pendingPath: "pending-sara.md", pendingTitle: "待 Sara 回答", decisionsPath: "decided.md", decisionsTitle: "已定案" });
-  cli(task, ["question", "ask", "--text", "要不要上線", "--id", "q1"]);
+  cli(task, ["question", "ask", "--text", "要不要上線", ...cardFlags(0), "--id", "q1"]);
   cli(task, ["decision", "record", "--text", "晚點上線", "--source", "chat"]);
   assert.match(read(file(task, "pending-sara.md")), /^<!-- GENERATED \/[^\n]*\n\n# 待 Sara 回答\n[\s\S]*要不要上線/);
   assert.match(read(file(task, "decided.md")), /# 已定案\n[\s\S]*晚點上線/);
@@ -45,7 +50,7 @@ test("configured pending file name and title are honoured", (t) => {
 
 test("defaults stay when nothing is configured", (t) => {
   const task = makeTask(t);
-  cli(task, ["question", "ask", "--text", "預設檔名", "--id", "q1"]);
+  cli(task, ["question", "ask", "--text", "預設檔名", ...cardFlags(0), "--id", "q1"]);
   assert.match(read(file(task, "pending-hannah.md")), /# 待 Hannah 回答/);
   assert.match(read(file(task, "decisions.md")), /# 決策/);
 });
@@ -60,7 +65,7 @@ test("a generated file without the marker is not overwritten and a view error is
   const task = makeTask(t);
   fs.writeFileSync(file(task, "decisions.md"), "# 我手寫的決策\n\n- 不要動\n");
   fs.writeFileSync(file(task, "pending-hannah.md"), "手寫的待答\n");
-  const asked = cli(task, ["question", "ask", "--text", "會被擋嗎", "--id", "q1"]);
+  const asked = cli(task, ["question", "ask", "--text", "會被擋嗎", ...cardFlags(0), "--id", "q1"]);
   assert.equal(asked.status, 2, asked.stdout + asked.stderr);
   assert.match(asked.stderr + asked.stdout, /decisions\.md[^\n]*標記/);
   assert.equal(read(file(task, "decisions.md")), "# 我手寫的決策\n\n- 不要動\n");

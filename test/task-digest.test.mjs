@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { makeTask, cli, consoleScript } from "./fixtures/task-cli.mjs";
+import { makeTask, cli, consoleScript, cardFlags } from "./fixtures/task-cli.mjs";
 import { displayWidth } from "../skills/worktree-console/scripts/display-width.mjs";
 import { executeTaskCommand } from "../skills/worktree-console/scripts/task-commands.mjs";
 import { renderDigest } from "../skills/worktree-console/scripts/task-digest.mjs";
@@ -36,7 +36,7 @@ function fullTask(t) {
   ok(["report", "reject", "--id", blockedReport.id, "--by", "Hannah", "--reason", "不完整"]);
   ok(["run", "start", "--item", "run-1", "--id", "run-aaaa", "--executor", "codex:w1", "--next", "等 w1 回報"]);
   ok(["run", "start", "--item", "unk-1", "--id", "run-bbbb", "--executor", "codex:w2"]);
-  ok(["question", "ask", "--text", "要不要分兩個 MR", "--option", "要", "--option", "不要", "--id", "question-1"]);
+  ok(["question", "ask", "--text", "要不要分兩個 MR", "--option", "要", "--option", "不要", ...cardFlags(2), "--id", "question-1"]);
   ok(["authorization", "record", "--text", "可以推 s1 分支", "--source", "chat", "--expires", "2099-01-01T00:00:00Z", "--id", "auth-1"]);
   ok(["report", "submit", "--item", "done-1", "--evidence", "c.txt", "--reviewer", "Hannah"]);
   ok(["report", "accept", "--id", task.state().reports.find((report) => report.itemId === "done-1").id, "--by", "Hannah"]);

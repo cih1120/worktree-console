@@ -189,14 +189,16 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
   const pane = env.HERDR_PANE_ID, session = env.CLAUDE_CODE_SESSION_ID || "";
   // Rows only Hannah can do (a slash command) are listed apart and never hold the status at incomplete.
   const forHannah = [];
+  const misses = [];
   const step = (label, action) => {
     try {
       const result = action() ?? "ok";
       if (result.startsWith(HANNAH)) { forHannah.push(`- ${label}：${result.slice(HANNAH.length)}`); return; }
       count++;
       if (result.startsWith("ok") || result.startsWith("略過")) ok++;
+      else misses.push(`- ${label}：${result}`);
       console.log(`- ${label}：${result}`);
-    } catch (error) { count++; failed = true; console.log(`- ${label}：失敗（${error.message}）`); }
+    } catch (error) { count++; failed = true; misses.push(`- ${label}：失敗（${error.message}）`); console.log(`- ${label}：失敗（${error.message}）`); }
   };
   step("核對任務資料夾", () => {
     if (!dir) throw new Error("缺少 --dir <任務資料夾>");
@@ -286,11 +288,11 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
       process.stdout.write(result.stdout);
     });
     // Every stale item is either touched in this generation or legitimately waiting/parked before the takeover is done.
-    // A long queue is a backlog, not a takeover's job: it stays in digest and sweep only.
+    // A long queue and stale questions are a backlog, not a takeover's job: they stay in digest and sweep only.
     if (!launch) step("過時項目", () => {
       if (!fs.existsSync(path.join(task, "task-state.json"))) return "略過（Markdown 任務）";
       if (since === null) return "略過（代數未確認）";
-      const left = staleItems(readTask(task)).filter((entry) => entry.cls !== "queued-long" && entry.touchedAt < since);
+      const left = staleItems(readTask(task)).filter((entry) => entry.cls !== "queued-long" && !entry.question && entry.touchedAt < since);
       return left.length ? `要你做：node ${quote(path.join(scripts, "console.mjs"))} task sweep --dir ${quote(task)}，逐項處置（${left.length} 項：${staleSummary(left)}）` : "ok";
     });
     // An unsettled claim blocks every later handoff on its chain; a takeover is not done while one is left. The handoff
@@ -316,6 +318,8 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
     });
   }
   if (forHannah.length) console.log(["請 Hannah 做（只有她能打，不算進 status）：", ...forHannah].join("\n"));
+  // 範本 D: the first message to Hannah after a takeover starts with these lines as printed, then the 「狀況」 view.
+  if (!launch) console.log(["", "給 Hannah 的第一則（原樣貼，接著貼 task status）：", "```", `# 🔁 接手｜${tabName || `總指揮第 ${gen ?? "?"} 代`}｜接手檢查 ${count} 項過 ${ok} 項`, ...(misses.length ? ["沒過的：", ...misses] : []), ...forHannah.filter((row) => row.includes("/rename")).map((row) => `請你打：${row.replace(/^- [^：]+：/, "")}`), "```"].join("\n"));
   // Exit codes stay as they were; whether anything is left to do is on the receipt line.
   console.log(`takeover-receipt: gen=${gen ?? "未知"} pane=${pane} session=${session || "未知"} ok=${ok}/${count} hannah=${forHannah.length} status=${failed ? "failed" : ok === count ? "complete" : "incomplete"}`);
   if (launch && !failed && tabName) {

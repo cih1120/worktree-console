@@ -140,10 +140,14 @@ export async function handoffTask(root, request, host) {
 
 const TAKEOVER_HEAD = "接手交棒：";
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+// A long instruction can arrive as a paste: the transcript then stores it inside <pasted_content id="…">…</pasted_content id="…">
+// (2026-11-28, the v79→v80 handoff was refused for this). The check reads what was delivered, without the wrapper.
+const PASTED = /^\s*<pasted_content\b[^>]*>\n?([\s\S]*?)\n?<\/pasted_content\b[^>]*>([\s\S]*)$/;
 function promptText(entry) {
   const content = entry.message?.content;
-  if (typeof content === "string") return content;
-  return Array.isArray(content) ? content.filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n") : "";
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n") : "";
+  const pasted = PASTED.exec(text);
+  return pasted ? `${pasted[1]}${pasted[2].trim() ? `\n\n${pasted[2].trim()}` : ""}` : text;
 }
 // The host may deliver text typed meanwhile in the same message, after a blank line; the recorded hash then covers a prefix.
 function promptHashMatch(text, hash) {

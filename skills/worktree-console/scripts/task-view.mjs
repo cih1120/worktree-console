@@ -9,6 +9,7 @@ import { TODO_GLYPHS, STAR } from "./fork-glyphs.mjs";
 import { itemTouchedAt } from "./task-staleness.mjs";
 import { expandCodes } from "./task-names.mjs";
 import { acceptableIndex } from "./task-accept.mjs";
+import { pendingForHannah, pendingRow } from "./question-card.mjs";
 
 const groups = [["waiting", "◊", "等你"], ["permission", "⊛", "等待授權"], ["blocked", "!", "卡住"], ["anomaly", "!", "異常"], ["busy", "✳", "工作中"], ["idle", "-", "閒置"], ["offline", "◌", "未連"], ["unknown", "?", "不明"], ["done", "✓", "完成／已交接"]];
 // Item statuses share the session sections; parked and cancelled keep their own word in the card detail.
@@ -52,7 +53,15 @@ const nodesOf = (node) => [node, ...node.children.flatMap(nodesOf)];
 
 // The 工作線 tab's buckets: 待決 rows, 進行中 lines, 會話 sessions, 外派 runs. Reduced states (items/reports/events only) carry no
 // lines, runs or questions, so every collection is read defensively and a top-level group stands in for a line.
-function panelBuckets({ folder, view, sessions, self, changedAt, lineOf, say = (text) => text, liveHandles }) {
+// A waiting session only asks Hannah something while it shows a menu; a pane that ended its turn is a session card, not 待決.
+const MENU_TOOL = "AskUserQuestion";
+const asksHer = (session) => !!session.status?.menu || (session.agent?.toolName === MENU_TOOL && session.agent?.state !== "done");
+const sessionState = (session) => session.status?.kind === "waiting" && !asksHer(session) ? "idle" : SESSION_STATE[session.status?.kind] ?? "unknown";
+const sessionRow = (session, name) => session.status?.kind === "permission"
+  ? pendingRow("要看一眼", name, "分頁在等你授權")
+  : pendingRow("要看一眼", name, `分頁開著選單${session.status?.menu?.[0]?.question ? `：${session.status.menu[0].question}` : ""}`);
+
+function panelBuckets({ folder, view, sessions, self, changedAt, lineOf, say = (text) => text, liveHandles, now = Date.now() }) {
   const state = folder.state ?? {};
   const items = list(state.items);
   const titleOf = (id) => { const item = items.find((entry) => entry.id === id); return say(item?.titleFull ?? item?.title ?? ""); };
@@ -114,34 +123,30 @@ function panelBuckets({ folder, view, sessions, self, changedAt, lineOf, say = (
   const lines = carded.flatMap(({ card }) => card ? [card] : []);
   const lineOrder = { blocked: 0, review: 1, working: 2, queued: 3 };
   lines.sort((a, b) => lineOrder[a.state] - lineOrder[b.state]);
-  // A group that waits on the owner and has no line card, waiting session or open question behind it would otherwise appear nowhere.
-  const asked = new Set(list(state.questions).filter((question) => question.status === "open").flatMap((question) => list(question.affectedItemIds)));
-  const waitingGroups = carded.filter(({ candidate, card }) => {
-    return !card && candidate.nodes.flatMap(leavesOf).some((leaf) => leaf.status === "waiting")
-      && !candidate.nodes.flatMap(nodesOf).some((node) => asked.has(node.id))
-      // Without state lines a session cannot be tied to a group, so one that carries the group's name counts as the group asking.
-      && !others.some((session) => ["waiting", "permission"].includes(kindOf(session)) && (candidate.line ? lineOf(session)?.line === candidate.line.line : nameOf(session, lineOf(session)) === candidate.name));
-  }).map(({ candidate }) => ({ key: `group:${candidate.key}`, kind: "question", name: candidate.name, sessionId: null }));
+  // 待決 is what waits on Hannah, in the three groups 「狀況」 lists (question-card.mjs): a group's name, an idle pane or
+  // another session's stop is never a question. A session joins 要看一眼 only while it shows her a menu or a permission prompt.
+  const pending = pendingForHannah(state, { now, say });
+  const entry = (group) => (row) => ({ key: row.key, kind: row.kind, group, name: row.row, card: row.card, sessionId: null });
+  const live = others.filter((session) => (kindOf(session) === "waiting" && asksHer(session)) || kindOf(session) === "permission");
   const attention = [
-    ...others.filter((session) => kindOf(session) === "waiting").map((session) => ({ key: session.paneKey, kind: "waiting", name: nameOf(session, lineOf(session)), sessionId: session.agent?.sessionId ?? null })),
-    ...others.filter((session) => kindOf(session) === "permission").map((session) => ({ key: session.paneKey, kind: "permission", name: nameOf(session, lineOf(session)), sessionId: session.agent?.sessionId ?? null })),
-    ...waitingGroups,
-    ...list(state.questions).filter((question) => question.status === "open").map((question) => ({ key: `question:${question.id}`, kind: "question", name: String(question.text ?? "").replace(/[\r\n\t]/g, " "), sessionId: null })),
+    ...pending.answer.map(entry("answer")),
+    ...pending.accept.map(entry("accept")),
+    ...live.map((session) => ({ key: session.paneKey, kind: kindOf(session), group: "glance", name: sessionRow(session, nameOf(session, lineOf(session))), sessionId: session.agent?.sessionId ?? null })),
+    ...pending.glance.map(entry("glance")),
   ];
   const shown = new Set([...attention.map((row) => row.key), ...others.filter((session) => stateLines.some((line) => lineOf(session)?.line === line.id)).map((session) => session.paneKey)]);
   const sessionCards = others.filter((session) => !shown.has(session.paneKey)).map((session) => ({
-    key: session.paneKey, name: nameOf(session, lineOf(session)), state: SESSION_STATE[kindOf(session)] ?? "unknown",
+    key: session.paneKey, name: nameOf(session, lineOf(session)), state: sessionState(session),
     detail: session.status?.raw ?? "", at: session.agent?.stateStartedAt ?? null,
   }));
   const runCards = runs.filter((run) => run.status === "queued" || (RUN_STATUSES.includes(run.status) && !TERMINAL_RUN_STATUSES.includes(run.status))).map((run) => {
     const title = titleOf(run.itemId);
-    const id = String(run.id ?? "").slice(0, 8);
     // An unknown run shows what its fields still prove: the executor writing since (外派中), its pane gone, or nothing found.
     const live = run.status === "unknown" ? runLiveness(run, state, { liveHandles }) : null;
     const shown = live ? (live.state === "running" ? "running" : live.state === "gone" ? "gone" : "lost") : run.status;
     return {
       key: `run:${run.id}`, name: say(run.labelFull ?? run.label ?? run.launchLabel ?? title), state: shown,
-      detail: shown === "running" || !run.nextAction ? [title, id].filter(Boolean).join(" · ") : run.nextAction,
+      detail: shown === "running" || !run.nextAction ? title : run.nextAction,
       at: run.status === "queued" || !run.startedAt ? null : Date.parse(run.startedAt),
     };
   });
@@ -248,7 +253,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
     // The 工作線 rows are extra to the board: one record they cannot read leaves them empty instead of failing the text board and the events too.
     let buckets;
     const liveHandles = terminals.length ? new Set(terminals.map((terminal) => terminal.handle).filter(Boolean)) : undefined;
-    try { buckets = panelBuckets({ folder, view, sessions, self, changedAt, lineOf, say, liveHandles }); } catch { buckets = { attention: [], lines: [], sessions: [], runs: [] }; }
+    try { buckets = panelBuckets({ folder, view, sessions, self, changedAt, lineOf, say, liveHandles, now }); } catch { buckets = { attention: [], lines: [], sessions: [], runs: [] }; }
     sections.sort((a, b) => STATE_SECTION_ORDER[a.key] - STATE_SECTION_ORDER[b.key]);
     // Each unread report belongs to exactly one item card, so the section total is the sum.
     for (const section of sections) section.stars = section.cards.reduce((total, card) => total + card.star, 0);
@@ -260,7 +265,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
     return {
       key: physical(folder.dir), taskId: view.taskId, revision: view.revision,
       commander, name: view.title, todos: view.tree.map(todoOf), buckets, timelineRows: safeTimelineRows(folder.state, view.timeline),
-      pending: view.pending, unacked: view.reports.filter(report => report.unread).length,
+      pending: buckets.attention.filter((row) => row.group === "answer").map((row) => row.name), unacked: view.reports.filter(report => report.unread).length,
       orphanReports: [], workers: countedSessions.length + independentWorkers,
       sections, current: currentLine?.line ?? "總指揮", now, freshness: folder.freshness, notice: folder.notice,
       runAlerts: folder.runAlerts ?? [], problems: [...folder.problems, ...(folder.runAlerts ?? []).flatMap(run => [`${run.status === "interrupted" ? "! 執行中斷" : "? 外派查不到"} ${run.id} ${run.title}`, `下一步：${run.nextAction}`])], facts,
@@ -316,8 +321,8 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
   for (const card of cards) {
     if (card.session) {
       const kind = card.session.status?.kind;
-      if (kind === "waiting" || kind === "permission") buckets.attention.push({ key: card.key, kind, name: card.name, sessionId: card.sessionId });
-      else buckets.sessions.push({ key: card.key, name: card.name, state: SESSION_STATE[kind] ?? "unknown", detail: card.detail, at: card.at });
+      if ((kind === "waiting" && asksHer(card.session)) || kind === "permission") buckets.attention.push({ key: card.key, kind, group: "glance", name: sessionRow(card.session, card.name), sessionId: card.sessionId });
+      else buckets.sessions.push({ key: card.key, name: card.name, state: sessionState(card.session), detail: card.detail, at: card.at });
     } else if (card.state !== "done") {
       buckets.lines.push({ key: card.key, name: card.name, state: { busy: "working", waiting: "decision", blocked: "blocked" }[card.state] ?? "queued", detail: card.detail, executor: null, at: null, progress: null });
     }

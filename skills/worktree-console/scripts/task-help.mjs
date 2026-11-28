@@ -3,9 +3,10 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
 每個寫入指令印一行 JSON；結束碼 2 表示已提交但產生畫面失敗，不要重試。完整說明：skills/task-writing/SKILL.md。
 
 讀取
-  status [--line <線名或 id>]（給 Hannah 的固定「狀況」範本，唯讀，原樣貼出）
+  status [--line <線名或 id>] [--ids]（給 Hannah 的固定「狀況」範本，唯讀，原樣貼出；--ids 給總指揮自己看編號）
+  handoff-doc（交接照抄用：題目卡、policy 的不做、在途外派；唯讀）| brief [--since <ISO 時間>]（主動回報範本，預設最近一小時；唯讀）
   read | validate | digest [--section <名稱>] | snapshot | reconcile | notes-sync | outward list
-  sweep [--class <類別>]（列出過時項目與處置指令，只讀）
+  sweep [--class <類別>]（列出過時項目、不完整或過時的題目與處置指令，只讀）
   archive [--yes]（把已結案題目與讀取用不到的舊事件搬到 history/；預設只預覽）
 項目（小項一定掛在大項底下）
   item add --title <名稱> --criterion <完成條件> --next <下一步> (--parent <大項>|--group-title <新大項名稱> [--continues <舊大項>…]) [--id <id>]
@@ -26,7 +27,9 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
   run abort --id <run> --reason <理由> | run launch --id <run>
   claim reconcile --id <claim> (--confirm|--void --authorization <id>)
 問題、決定、授權（fork）
-  question ask --text <題目> --option <選項>… [--recommend <選項>] [--item <id>] [--source <出處>] | question answer --id <題> --answer <答案>
+  question ask --subject <票名或事情名> --text <完整題目> --situation <現況> (--option <選項> --consequence <選了會怎樣>)… [--recommend <選項>] --if-unanswered <不回答的話> [--item <id>] [--source <出處>]
+    （四項缺一就拒收；格式見 skills/task-writing/fork-writing.md「題目卡」）
+  question answer --id <題> --answer <答案> | question withdraw --id <題> --reason <為什麼不問了>
   decision record --text <決定> --source <出處> [--supersedes <id>]
   authorization record --text <內容> --source <出處> [--expires <ISO 時間>] | authorization use|authorization revoke --id <id>
   outward settle --id <id> (--item|--report|--authorization <id>|--none <理由>)

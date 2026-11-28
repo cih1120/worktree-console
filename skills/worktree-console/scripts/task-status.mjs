@@ -1,23 +1,18 @@
-import { readTask } from "./task-store.mjs";
+import { fail, readTask } from "./task-store.mjs";
 import { readCommanderScope, taskIdentity } from "./commander-scope.mjs";
 import { expandCodes, nameTableFor } from "./task-names.mjs";
 import { handoffFolder } from "../../../hooks/handoff-rolling.mjs";
+import { age, pendingForHannah, withoutIds } from "./question-card.mjs";
+import { briefView, handoffDoc } from "./task-handoff-doc.mjs";
 
 // The 「狀況」 view Hannah reads without scrolling back: one fixed template, printed by the tool, pasted as is, under a
 // heading of the same shape every time so she can spot it in a long conversation.
-// Sections never change order; 等你 is never cut; every row names the thing first and its id last in （）.
+// Sections never change order; 等你 is never cut; each question is its whole card (question-card.mjs). Hannah cannot look up
+// an internal id, so none is printed; `--ids` adds them in （） for the commander that has to act on a row.
 const QUEUE_SHOWN = 5;
-const HER = /等\s*(Hannah|你|她)|Hannah\s*(驗|看|決定|確認|回)/;
 const CLOSED = new Set(["done", "cancelled"]);
 const short = (id) => String(id).slice(0, 8);
 const pad = (n) => String(n).padStart(2, "0");
-
-function age(stamp, now) {
-  const then = Date.parse(stamp);
-  if (!Number.isFinite(then)) return "";
-  const minutes = Math.max(0, Math.floor((now - then) / 60000));
-  return minutes < 60 ? `${minutes} 分` : minutes < 2880 ? `${Math.floor(minutes / 60)} 小時` : `${Math.floor(minutes / 1440)} 天`;
-}
 // Asia/Taipei, the task's own zone; the view is for Hannah's clock.
 function clock(now) {
   const local = new Date(now + 8 * 3600_000);
@@ -28,11 +23,12 @@ export function obsidianLink(file, notes) {
   return `[${full.split("/").slice(-2).join("/")}](obsidian://open?path=${encodeURIComponent(full)})`;
 }
 
-function context(state, { notes, now, names }) {
+function context(state, { notes, now, names, ids = false }) {
   const items = new Map(state.items.map((item) => [item.id, item]));
   const lines = new Map((state.lines ?? []).map((line) => [line.id, line]));
   const reports = new Map((state.reports ?? []).map((report) => [report.id, report]));
-  const say = (text) => expandCodes(text ?? "", names);
+  // Names from the notes' table; internal ids written into free text are dropped unless the commander asked for them.
+  const say = (text) => (ids ? expandCodes(text ?? "", names) : withoutIds(expandCodes(text ?? "", names)));
   const next = (item) => say(item.nextActionFull ?? item.nextAction ?? "");
   const title = (item) => say(item.titleFull ?? item.title);
   const lineName = (line) => line.labelFull ?? line.label;
@@ -40,51 +36,59 @@ function context(state, { notes, now, names }) {
   const named = (item) => { const group = where(item); return group && group !== title(item) ? `${group}：${title(item)}` : title(item); };
   const leaves = state.items.filter((item) => item.kind === "leaf" && !CLOSED.has(item.status));
   const link = (file) => obsidianLink(file, notes);
-  return { items, lines, reports, say, next, title, named, leaves, link, now, lineName };
+  const tag = (id) => (ids && id ? `（${short(id)}）` : "");
+  return { items, lines, reports, say, next, title, named, leaves, link, now, lineName, tag };
 }
 
 function sections(state, c, { leaves = c.leaves, questions = (state.questions ?? []).filter((q) => q.status === "open"), runs = (state.runs ?? []).filter((run) => run.status === "running") } = {}) {
-  const { now, say, next, named, reports, link, items } = c;
+  const { now, say, next, named, link, items, tag } = c;
   const out = [];
-  const hers = leaves.filter((item) => item.status === "review" && item.review?.reviewer === "Hannah");
-  const waiting = leaves.filter((item) => !hers.includes(item) && ["blocked", "waiting", "queued", "parked"].includes(item.status) && HER.test(`${next(item)} ${item.waitingOnFull ?? item.waitingOn ?? ""}`));
-  out.push(`**等你（${questions.length + hers.length + waiting.length}）**`);
+  const leafIds = new Set(leaves.map((item) => item.id));
+  const asked = new Set(questions.map((question) => question.id));
+  const all = pendingForHannah(state, { now, say });
+  const answer = all.answer.filter((entry) => asked.has(entry.id));
+  const accept = all.accept.filter((entry) => leafIds.has(entry.id));
+  const glance = all.glance.filter((entry) => leafIds.has(entry.id));
+  out.push(`**等你（${answer.length + accept.length + glance.length}）**`);
   let number = 0;
-  if (questions.length) {
-    out.push("", `*要你回答（${questions.length}）*`, "");
-    for (const question of questions) {
-      const options = (question.optionsFull ?? question.options ?? []).map((option, i) => `${String.fromCharCode(97 + i)} ${say(option)}${option === question.recommendation ? "（建議）" : ""}`).join("／");
-      out.push(`${++number}. ${say(question.textFull ?? question.text)}${options ? `｜${options}` : ""}（${short(question.id)}）`);
+  if (answer.length) {
+    out.push("", `*要你回答（${answer.length}）*`, "");
+    for (const entry of answer) {
+      const [head, ...rest] = entry.card;
+      out.push(`${++number}. ${head}${tag(entry.id)}`, ...rest.map((line) => `   ${line}`));
     }
   }
-  if (hers.length) {
-    out.push("", `*要你驗收（${hers.length}）*`, "");
-    for (const item of [...hers].sort((a, b) => String(a.review?.requestedAt ?? "").localeCompare(String(b.review?.requestedAt ?? "")))) {
-      const report = reports.get(item.review?.reportId) ?? {};
-      const evidence = report.evidence?.[0];
-      const parts = [named(item)];
+  if (accept.length) {
+    out.push("", `*要你驗收（${accept.length}）*`, "");
+    for (const { item, items: together, replaced, report, evidence, card } of accept) {
+      const parts = [card[0].replace("【要你驗收】", "")];
       if (report.summaryFull ?? report.summary) parts.push(`結果：${say(report.summaryFull ?? report.summary)}`);
       parts.push(evidence ? `看：${link(evidence)}` : "看：（沒有登記報告）");
       if (next(item) && next(item) !== "核對完成證據") parts.push(`下一步：${next(item)}`);
-      parts.push(`等了 ${age(item.review?.requestedAt, now)}`);
-      out.push(`${++number}. ${parts.join("｜")}（${short(item.id)}）`);
+      const own = (entry) => c.reports.get(entry.review?.reportId)?.evidence?.[0];
+      if (together.length > 1) parts.push(`一起驗：${together.map((entry) => `${c.title(entry)}${own(entry) && own(entry) !== evidence ? `（${link(own(entry))}）` : ""}`).join("、")}`);
+      if (replaced.length) parts.push(`新版取代舊版 ${replaced.length} 份`);
+      parts.push(`等了 ${age(together[0].review?.requestedAt, now)}`);
+      out.push(`${++number}. ${parts.join("｜")}${tag(item.id)}`);
     }
   }
-  if (waiting.length) {
-    out.push("", `*其他寫著等你的（${waiting.length}）*`, "");
-    for (const item of waiting) out.push(`${++number}. ${named(item)}｜${say(item.waitingOnFull ?? item.waitingOn) || next(item)}（${short(item.id)}）`);
+  if (glance.length) {
+    out.push("", `*要你看一眼（${glance.length}）*`, "");
+    for (const { item } of glance) out.push(`${++number}. ${named(item)}｜${say(item.waitingOnFull ?? item.waitingOn) || next(item)}${tag(item.id)}`);
   }
   if (!number) out.push("沒有。");
   out.push("");
+  const waiting = glance.map((entry) => entry.item);
+  const hers = accept.flatMap((entry) => [...entry.items, ...entry.replaced]);
 
   const doing = leaves.filter((item) => item.status === "doing" && !runs.some((run) => run.itemId === item.id));
   out.push(`**在跑（${runs.length + doing.length}）**`);
   for (const run of runs) {
     const item = items.get(run.itemId);
     const executor = run.executor ? `${run.executor.host}:${run.executor.id}` : "";
-    out.push(`- ${item ? named(item) : say(run.labelFull ?? run.label ?? "?")}｜${executor}｜已跑 ${age(run.startedAt, now)}｜下一步：${item ? next(item) : ""}（${short(run.id)}）`);
+    out.push(`- ${item ? named(item) : say(run.labelFull ?? run.label ?? "?")}｜${executor}｜已跑 ${age(run.startedAt, now)}｜下一步：${item ? next(item) : ""}${tag(run.id)}`);
   }
-  for (const item of doing) out.push(`- ${named(item)}｜總指揮自己做｜下一步：${next(item)}（${short(item.id)}）`);
+  for (const item of doing) out.push(`- ${named(item)}｜總指揮自己做｜下一步：${next(item)}${tag(item.id)}`);
   if (!runs.length && !doing.length) out.push("沒有。");
   out.push("");
 
@@ -92,7 +96,7 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
   if (mine.length) {
     const oldest = mine.map((item) => item.review?.requestedAt ?? "").sort()[0];
     out.push(`**總指揮待核對（${mine.length}）**｜最久的等了 ${age(oldest, now)}`);
-    for (const item of mine.slice(0, 3)) out.push(`- ${named(item)}（${short(item.id)}）`);
+    for (const item of mine.slice(0, 3)) out.push(`- ${named(item)}${tag(item.id)}`);
     if (mine.length > 3) out.push(`- 還有 ${mine.length - 3} 項`);
     out.push("");
   }
@@ -104,7 +108,7 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
     out.push(`**卡住／過期（${stuck.length + overdue.length}）**`);
     for (const item of [...stuck, ...overdue]) {
       const notes = [late(item.dueAt) ? `到期日已過 ${age(item.dueAt, now)}` : "", late(item.revisitAt) ? `回看日已過 ${age(item.revisitAt, now)}` : ""].filter(Boolean);
-      out.push(`- ${named(item)}｜卡在：${say(item.waitingOnFull ?? item.waitingOn) || next(item)}${notes.map((note) => `｜${note}`).join("")}（${short(item.id)}）`);
+      out.push(`- ${named(item)}｜卡在：${say(item.waitingOnFull ?? item.waitingOn) || next(item)}${notes.map((note) => `｜${note}`).join("")}${tag(item.id)}`);
     }
     out.push("");
   }
@@ -112,7 +116,7 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
   const queued = leaves.filter((item) => ["queued", "parked"].includes(item.status) && !waiting.includes(item) && !overdue.includes(item))
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   out.push(`**排隊（${queued.length}）**${queued.length > QUEUE_SHOWN ? `｜只列前 ${QUEUE_SHOWN} 項` : ""}`);
-  for (const item of queued.slice(0, QUEUE_SHOWN)) out.push(`- ${named(item)}｜${next(item)}（${short(item.id)}）`);
+  for (const item of queued.slice(0, QUEUE_SHOWN)) out.push(`- ${named(item)}｜${next(item)}${tag(item.id)}`);
   if (!queued.length) out.push("沒有。");
   return out;
 }
@@ -128,9 +132,17 @@ function alerts(state) {
 }
 
 /** The whole task's 「狀況」. */
-export function statusView(state, { notes, now = Date.now(), names = new Map() }) {
-  const c = context(state, { notes, now, names });
-  return [`# 📍 狀況｜${state.title}｜${clock(now)}`, `版次 ${state.revision}`, "", ...sections(state, c), "", alerts(state)].join("\n");
+export function statusView(state, { notes, now = Date.now(), names = new Map(), ids = false }) {
+  const c = context(state, { notes, now, names, ids });
+  return [`# 📍 狀況｜${state.title}｜${clock(now)}`, needsLine(state, c), `版次 ${state.revision}`, "", ...sections(state, c), "", alerts(state)].join("\n");
+}
+
+/** 範本 A's second line: what she has to do, counted the way the 等你 section lists it. */
+function needsLine(state, c) {
+  const { answer, accept, glance } = pendingForHannah(state, { now: c.now, say: c.say });
+  const oldest = accept[0]?.items[0].review?.requestedAt;
+  const parts = [answer.length && `回答 ${answer.length} 題`, accept.length && `驗收 ${accept.length} 項${oldest ? `（最久 ${age(oldest, c.now)}）` : ""}`, glance.length && `看一眼 ${glance.length} 項`].filter(Boolean);
+  return parts.length ? `現在最需要你：${parts.join("、")}` : "現在沒有等你的事。";
 }
 
 /**
@@ -153,8 +165,8 @@ function resolveLine(state, query) {
 }
 
 /** One line's 「狀況」: what it is, its worker, run, newest report, what waits on Hannah, next step and where to look. */
-export function lineView(state, query, { notes, now = Date.now(), names = new Map(), receipts = [] }) {
-  const c = context(state, { notes, now, names });
+export function lineView(state, query, { notes, now = Date.now(), names = new Map(), receipts = [], ids: withIds = false }) {
+  const c = context(state, { notes, now, names, ids: withIds });
   const found = resolveLine(state, query);
   if (!found) return null;
   const { registered, name, ids } = found;
@@ -173,10 +185,10 @@ export function lineView(state, query, { notes, now = Date.now(), names = new Ma
     `# 📍 ${title} 狀況｜${clock(now)}`,
     `任務：${state.title}｜版次 ${state.revision}`,
     "",
-    `- 這條線：${mine.map((item) => c.named(item)).filter((text, i, list) => list.indexOf(text) === i).slice(0, 3).join("；") || title}${registered?.status === "closed" ? `｜已結案 ${age(registered.closedAt, now)}` : ""}｜未完成 ${open.length} 項、共 ${mine.filter((item) => item.kind === "leaf").length} 項${registered ? `（${short(registered.id)}）` : ""}`,
-    `- worker：${pane ? `分頁 ${pane}` : "找不到開分身回條"}${receipt?.session ? `｜session ${short(receipt.session)}` : ""}`,
-    `- 外派：${running.length ? running.map((run) => `${run.executor?.host}:${run.executor?.id} 已跑 ${age(run.startedAt, now)}（${short(run.id)}）`).join("；") : runs.length ? `沒有在跑（共 ${runs.length} 次）` : "沒有"}`,
-    `- 最新報告：${report ? `${report.evidence?.[0] ? c.link(report.evidence[0]) : "（沒有檔案）"}${report.summaryFull ?? report.summary ? `｜${c.say(report.summaryFull ?? report.summary)}` : ""}（${short(report.id)}）` : "還沒有"}`,
+    `- 這條線：${mine.map((item) => c.named(item)).filter((text, i, list) => list.indexOf(text) === i).slice(0, 3).join("；") || title}${registered?.status === "closed" ? `｜已結案 ${age(registered.closedAt, now)}` : ""}｜未完成 ${open.length} 項、共 ${mine.filter((item) => item.kind === "leaf").length} 項${c.tag(registered?.id)}`,
+    `- worker：${pane ? (withIds ? `分頁 ${pane}` : "分頁開著") : "找不到開分身回條"}${c.tag(receipt?.session) ? `｜session${c.tag(receipt.session)}` : ""}`,
+    `- 外派：${running.length ? running.map((run) => `${run.executor?.host}:${run.executor?.id} 已跑 ${age(run.startedAt, now)}${c.tag(run.id)}`).join("；") : runs.length ? `沒有在跑（共 ${runs.length} 次）` : "沒有"}`,
+    `- 最新報告：${report ? `${report.evidence?.[0] ? c.link(report.evidence[0]) : "（沒有檔案）"}${report.summaryFull ?? report.summary ? `｜${c.say(report.summaryFull ?? report.summary)}` : ""}${c.tag(report.id)}` : "還沒有"}`,
     `- 下一步：${first ? `${c.title(first)}｜${c.next(first)}` : "沒有未完成的項目"}`,
     `- 去哪看：${[report?.evidence?.[0] && c.link(report.evidence[0]), registered?.worktree && `worktree ${registered.worktree}`, receipt?.worktree && receipt.worktree !== registered?.worktree && `worktree ${receipt.worktree}`, `筆記 ${c.link(`lines/${name}`)}`].filter(Boolean).join("｜")}`,
     "",
@@ -188,11 +200,24 @@ function notesOf(root) {
   try { return handoffFolder(root); } catch { return root; }
 }
 
+const BRIEF_DEFAULT_MS = 3600_000;
 export const STATUS_COMMANDS = Object.freeze({
+  // Read only, like status: the handoff's verbatim sections (open question cards, policy 「不做」, runs in flight).
+  async "handoff-doc"({ root }) {
+    console.log(handoffDoc(readTask(root), { notes: notesOf(root), names: nameTableFor(root) }));
+    return 0;
+  },
+  // 範本 C, read only: what moved since --since (default an hour ago), what runs, what waits on Hannah.
+  async brief({ root, values }) {
+    const since = values.since === undefined ? Date.now() - BRIEF_DEFAULT_MS : Date.parse(values.since);
+    if (!Number.isFinite(since)) fail("INVALID_COMMAND", "--since 必須是含時區的 ISO 時間");
+    console.log(briefView(readTask(root), { since, names: nameTableFor(root) }));
+    return 0;
+  },
   // Read only: never collects run results or settles claims, so asking for the view changes nothing.
   async status({ root, values }) {
     const state = readTask(root);
-    const options = { notes: notesOf(root), names: nameTableFor(root) };
+    const options = { notes: notesOf(root), names: nameTableFor(root), ids: !!values.ids };
     if (!values.line) { console.log(statusView(state, options)); return 0; }
     let receipts = [];
     try { receipts = readCommanderScope().receipts.filter((entry) => taskIdentity(entry.task) === taskIdentity(root)); } catch {}
