@@ -20,7 +20,7 @@ A field is one logical line. Expanded details may wrap.
 | waitingOn | 26 | Named person/role/system + missing action or condition. |
 | report summary | 22 | One observed result; preserve any acceptance limit. |
 | decision text | 60 | One chosen rule and its essential boundary. |
-| question text | 28 | One choice the recipient can answer. |
+| question text | none | The whole question; see Question cards below. The panel row cuts it, the card shows all of it. |
 | option | 24 each | Concrete action or consequence, not “A” or “recommended”. |
 | handoff reason | 28 | Why work is being handed off now; not its history. |
 
@@ -29,10 +29,31 @@ structured fields or linked records. Shortening must not broaden permission.
 A done/cancelled item has no next action; omit nextAction.
 An item without an external wait has no waitingOn; omit it.
 
+## Question cards and 待決 rows
+
+One format for everything Hannah reads about what waits on her (2026-11-28; code: `scripts/question-card.mjs`, which the
+panel, 「狀況」, `pending-hannah.md`, menus and `task handoff-doc` all print through).
+
+- `task question ask` refuses (`QUESTION_INCOMPLETE`) a question without all four: `--subject` (the ticket or thing by
+  name), `--situation` (what is true now: dates, numbers, ticket names), one `--consequence` per `--option` (what choosing
+  it does, same order), `--if-unanswered` (what you will do if she does not answer). Internal ids (uuid, hash or id
+  prefixes, `auq-`／`claim-` ids) in any of them are refused: write the name. A menu (AskUserQuestion) is the same card:
+  header = subject, each option's description = its consequence; the hook sends back a menu missing either.
+- Write the card once, when asking; every later commander, panel and handoff prints it as stored. Never retell a question
+  in your own words: re-ask under the same `--id` to change it.
+- A 待決 row is 「<動作>｜<對象>[｜<補充>]」, one line, no internal ids. 動作 is 要選 or 要回答 (a question), 要驗收 (a leaf
+  waiting for Hannah's acceptance), 要看一眼 (a pane showing her a menu or a permission prompt, or a leaf whose waiting
+  text names her). Group names, idle panes and another task's sessions are never rows. `rowProblems()` is the check.
+- 要驗收 lists one row per thing: leaves of one group, or reports on the same evidence (file or page), are one row; a newer
+  report on the same evidence replaces the older pending one. Put the page or file she should look at in `--evidence`,
+  not only in `--next`, so the rows merge. Steps you verify yourself (scouts, cleanups) are `--reviewer commander`.
+- `task status` shows no ids; `--ids` adds them for you. `task sweep` lists questions that are incomplete, old, or moot
+  (a settled claim), with `question ask --id …` and `question withdraw --id <q> --reason <…>` to settle them.
+
 ## Names and identity
 
 - Put the plain name first; show an identifier only as a suffix: 名稱（ID）.
-- A title says what the work is; versions, dates and tab codes belong in the report, not the title. Every ticket/MR id you write gets a row in the notes README's 「## 名稱對照」; the panel then shows it as 名稱（ID）.
+- A title says what the work is; versions, dates and tab codes belong in the report, not the title. A group title with a date, a commander generation (v85) or 交辦／新要求 is refused (`GROUP_TITLE_DATED`); product versions such as v0.7.0 pass. Every ticket/MR id you write gets a row in the notes README's 「## 名稱對照」; the panel then shows it as 名稱（ID）.
 - A dispatch that does an item's work is called as `TASK_ITEM=<item id> dispatch.sh <role> <brief> --result </absolute/file>`; its start and hand-in are recorded for you, and the hand-in waits in review for 總指揮. Close it with `report accept --by commander` when you verify it; when Hannah must verify, submit the real report with `report submit --reviewer Hannah` (it replaces the dispatch's).
 - A new round of the same work starts with `item add --group-title <新一輪> --continues <舊大項>`; the old round's pending reviews fold into it.
 - Store names and identifiers separately. Parentheses count when rendered.
@@ -97,9 +118,8 @@ Rewrites retain one field's meaning; move remaining facts to their own fields.
 - “原地 handoff＝在本 session 留下 handoff 文件…不 relay、不換 context” → “原地交接只留文件”
 
 ### question text
-- “commit source CLAUDE.md + settings.json｜A commit／B not yet” → “要提交規則與設定嗎？”
-- “zsh junk outside Herdr｜A ignore via ~/.zshrc／B leave” → “要忽略終端殘碼嗎？”
-- “工作看板定稿 worktree…試用後決定丟或挑資料沿用” → “舊看板要丟棄或沿用？”
+- “前端早於後端一天怎麼辦” → subject 「修改報工紀錄」, text 「前端比後端早一天到期，先用墊片上線還是前端延後？」, situation 「前端 Due 12-14；後端兩張 Due 12-15」
+- “未確認的交棒：作廢還是先查？” → subject 「總指揮第 12 代的交棒」, situation 「11-28 13:21 請求交棒，接手者有沒有啟動不明」
 
 ### option
 - “A commit” → “提交規則與設定”

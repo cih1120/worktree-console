@@ -15,6 +15,7 @@ import { dispatchBlock, enterHandoff, flagKeptNotice, flagPath, releaseFlag } fr
 import { describeExtras, extraConfig, noteAsk, resolveClaudeArgs, runAfterNote, shellArgs, withNoteEffort } from "./handoff-config.mjs";
 import { readPresence } from "../skills/worktree-console/scripts/presence.mjs";
 import { refreshRolling } from "./handoff-rolling.mjs";
+import { quotaHeldNotice, quotaHold, relayedByHand, relayedNotice } from "./handoff-guard.mjs";
 
 let handoffScope = null;
 const currentScope = () => handoffScope ?? readCommanderScope();
@@ -880,6 +881,11 @@ async function stop(input) {
       if (m.used < handoffLimit(cfg, m.window)) return;
     }
     if (!manual) {
+      if (relayedByHand(entries, session)) {
+        if (st.relayNotice) return;
+        writeJson(stateFile(session), { ...st, relayNotice: true });
+        return tellUser(relayedNotice);
+      }
       const term = terminalOf();
       const handIn = deliveredWork(entries);
       if (handIn && !(term && continuesAsConsole(roleOf(term, session)))) {
@@ -949,6 +955,16 @@ async function stop(input) {
     const left = readConfig().waitForBackground ? backgroundItems(input.transcript_path) ?? [] : [];
     if (left.length) fs.appendFileSync(note, backgroundSection(left));
   }
+  // A tight quota holds the successor, not the session: the note stays written and pending, and the first stop after the
+  // quota drops opens the successor. The notice is said once per hold.
+  const quota = !p.manual && !resumeProtection ? quotaHold() : null;
+  if (quota) {
+    if (p.quotaHeld) return;
+    p.quotaHeld = true;
+    writeJson(stateFile(session), st);
+    updateEvent(session, { status: "held", held: "quota", quota: quota.fiveHour });
+    return tellUser(quotaHeldNotice(quota, note));
+  }
   const handoffNote = await runAfterNote(readConfig().afterNote, { note, session, cwd: input.cwd, task: currentScope().task ?? "" }, (afterNote) => updateEvent(session, { afterNote }));
   const presence = readPresence();
   if (!p.manual && (presence.offline || presence.noHandoff) && !resumeProtection) {
@@ -957,6 +973,7 @@ async function stop(input) {
     updateEvent(session, { status: "held", held: presence.offline ? "offline" : "no-handoff" });
     return tellUser(`Hannah 離線／要求不交接：交棒說明已寫好 ${handoffNote}，不開接班對話。她回來後再決定。`);
   }
+
   const term = terminalOf();
   const oldHandle = term?.handle;
   // The last chance to refuse: flag first so no dispatch can register, then the query. A resumed close starts no successor.

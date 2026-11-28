@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { commanderAction } from "../skills/worktree-console/scripts/commander-actions.mjs";
 import { readCommanderScope, scopeStatePath } from "../skills/worktree-console/scripts/commander-scope.mjs";
 import { readKeepalive, writeKeepalive } from "../skills/worktree-console/scripts/lib.mjs";
-import { makeTask, cli } from "./fixtures/task-cli.mjs";
+import { makeTask, cli, cardFlags } from "./fixtures/task-cli.mjs";
 
 const now = new Date(2026, 9, 7, 14, 0).getTime();
 function fixture(t, { taskDir } = {}) {
@@ -223,7 +223,7 @@ test("中斷程序的送出中在狀態及未啟用 Pin 輪詢轉結果不明", 
 
 const withQuestion = (t, args = ["--option", "現在部署", "--option", "先不要", "--recommend", "現在部署"]) => {
   const task = makeTask(t);
-  const asked = cli(task, ["question", "ask", "--text", "要部署嗎", ...args]);
+  const asked = cli(task, ["question", "ask", "--text", "要部署嗎", ...args, ...cardFlags(args.filter((arg) => arg === "--option").length)]);
   assert.equal(asked.status, 0, asked.stderr);
   return { task, id: task.state().questions[0].id, f: fixture(t, { taskDir: task.root }) };
 };

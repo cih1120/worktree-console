@@ -30,7 +30,8 @@ type TaskCard = { key: string; name: string; line: string | null; detail: string
 // tone is the tree's most urgent unfinished status, decided by the task view.
 type TodoNode = { id: string; title: string; status: string; tone: string; stars: number; progress: { done: number; total: number } | null; at: number | null; blockers: string[]; ambiguous?: boolean; accept?: string[]; merged?: number; children: TodoNode[] }
 type PanelCard = { key: string; name: string; state: string; detail: string; at: number | null; executor?: string | null; progress?: { done: number; total: number } | null }
-type Attention = { key: string; kind: 'permission' | 'waiting' | 'question'; name: string; sessionId: string | null }
+// 待決 rows come from question-card.mjs: name is the whole row (「要選｜對象：題目｜建議 …」), card the lines 9 prints.
+type Attention = { key: string; kind: 'permission' | 'waiting' | 'question' | 'accept' | 'glance'; group?: 'answer' | 'accept' | 'glance'; name: string; card?: string[]; sessionId: string | null }
 type Buckets = { attention: Attention[]; lines: PanelCard[]; sessions: PanelCard[]; runs: PanelCard[] }
 type TaskBoard = {
   buckets?: Buckets
@@ -537,7 +538,7 @@ const primaryKey = () => {
   if (currentRow) return currentRow.key
   for (const item of focus.queue ?? []) if (['等待回應', '等待授權'].includes(byKey(item.key)?.status ?? '')) return item.key
   const rows = attentionRows()
-  return (rows.find(row => row.kind !== 'permission') ?? rows[0])?.key ?? null
+  return (rows.find(row => row.kind === 'question' || row.kind === 'waiting') ?? rows.find(row => row.kind === 'permission'))?.key ?? null
 }
 
 const starsIn = (node: TodoNode): number => node.stars + node.children.reduce((n, child) => n + starsIn(child), 0)
@@ -697,6 +698,31 @@ async function show($: EngineInterface, tag: string) {
   const res = await $.command.run({ command: 'focus-show', args: tag }).catch(() => null)
   if (!res) $.ui.toast('印不出題目：需要另外安裝 focus-show')
   else if (res.text !== s.report) $.ui.toast(`${tag} 的題目沒印出，按 9 重印`)
+}
+
+// 9 on the 待決 frame prints every row's card through focus-show, the same text 「狀況」 prints, never through the model.
+const PENDING_GROUPS = [['answer', '要回答'], ['accept', '要驗收'], ['glance', '要看一眼']] as const
+export function pendingDocument(rows: Attention[]) {
+  return PENDING_GROUPS.flatMap(([group, label]) => {
+    const mine = rows.filter(row => (row.group ?? 'answer') === group)
+    if (!mine.length) return []
+    return [`## ${label}（${mine.length}）`, '', ...mine.flatMap((row, i) => {
+      const [head, ...rest] = row.card?.length ? row.card : [row.name]
+      return [`${i + 1}. ${head}`, ...rest.map(line => `   ${line}`), '']
+    })]
+  }).join('\n').trimEnd()
+}
+async function showPending($: EngineInterface, rows: Attention[]) {
+  const tag = '待決'
+  const text = pendingDocument(rows)
+  if (!focus.home) {
+    $.ui.toast('印不出待決：找不到中控台資料夾')
+    return
+  }
+  await $.fs.write(`${focus.home}/show/${encodeURIComponent(tag)}.md`, text)
+  const res = await $.command.run({ command: 'focus-show', args: tag }).catch(() => null)
+  if (!res) $.ui.toast('印不出待決：需要另外安裝 focus-show')
+  else if (res.text !== text) $.ui.toast('待決沒印出，按 9 重印')
 }
 
 async function apply($: EngineInterface, next: Focus) {
@@ -1624,19 +1650,20 @@ export const register: Register = on => {
       }
       const pickTaskCard = (key: string) => () => { taskSel = key; $.ui.invalidate('ui.render') }
       const primaryRow = buckets.attention[0]
+      const sessionRow = (row?: Attention) => !!row && (row.kind === 'waiting' || row.kind === 'permission')
       const pressShow = () => {
         if (!primaryRow) return
-        const match = primaryRow.sessionId ? sessions().find(s => s.sessionId === primaryRow.sessionId) : undefined
+        const match = sessionRow(primaryRow) && primaryRow.sessionId ? sessions().find(s => s.sessionId === primaryRow.sessionId) : undefined
         if (match) void printCard($, match)
-        else if (primaryRow.kind === 'question') $.ui.toast(primaryRow.name)
-        else $.ui.toast(`找不到「${primaryRow.name}」的 session，沒有動作`)
+        else if (sessionRow(primaryRow)) $.ui.toast(`找不到「${primaryRow.name}」的 session，沒有動作`)
+        else void showPending($, buckets.attention)
       }
       const pressLater = () => void act($, ['focus-later'])
       const hotkeys = <Box key="task-hotkeys" height={0} overflow="hidden" flexShrink={0}>
         <Button key="hotkey:density" hotkey="d" label="" plain onPress={() => toggle('dense')} />
         <Button key="hotkey:legend" hotkey="l" label="" plain onPress={() => toggle('legend')} />
         {!!primaryRow && <Button key="hotkey:show" hotkey="9" label="" plain onPress={pressShow} />}
-        {!!primaryRow && primaryRow.kind !== 'question' && <Button key="hotkey:later" hotkey="8" label="" plain onPress={pressLater} />}
+        {sessionRow(primaryRow) && <Button key="hotkey:later" hotkey="8" label="" plain onPress={pressLater} />}
       </Box>
       const keyRows = (second: unknown) => <Box key="task-keys" flexDirection="column" height={2} width={cols} flexShrink={0}>
         <Box key="task-keys-1" flexDirection="row" height={1} width={cols}>
@@ -1947,39 +1974,43 @@ export const register: Register = on => {
       const sourceProblems = model.problems.length - 2 * (model.runAlerts?.length ?? 0)
       model.problems.slice(0, Math.max(0, sourceProblems)).forEach((problem, i) => put(1, () => text(`task-problem:${i}`, problem, BOARD_THEME.error), { seen: () => remember('?', '歸屬不明／資料問題') }))
       if (model.notice) put(1, () => text('task-notice', `? 歸屬不明：${model.notice}`, BOARD_THEME.error))
+      const pendingCounts = PENDING_GROUPS.flatMap(([group, label]) => { const n = buckets.attention.filter(row => (row.group ?? 'answer') === group).length; return n ? [[label, n] as const] : [] })
+      const pendingTitle = pendingCounts.map(([label, n]) => `${label} ${n}`).join(' · ')
       if (buckets.attention.length) put(2 + buckets.attention.length, () => <Box key="task-pending-frame" flexDirection="column" flexShrink={0}>
         <Box key="task-pending" flexDirection="row" height={1} width={cols} flexShrink={0}>
           {quiet('corner', '╭ ')}
           <Text color={BOARD_THEME.ornament}>⋄</Text>
           {quiet('label', ' 待決 · ')}
-          {count('n', buckets.attention.length)}
-          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - width(`╭ ⋄ 待決 · ${buckets.attention.length} `) - 1))}╮`)}
+          {pendingCounts.flatMap(([label, n], i) => [
+            ...(i ? [quiet(`sep:${label}`, ' · ')] : []),
+            quiet(`group:${label}`, `${label} `),
+            count(`n:${label}`, n),
+          ])}
+          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - width(`╭ ⋄ 待決 · ${pendingTitle} `) - 1))}╮`)}
         </Box>
         {buckets.attention.map((row, i) => {
-          const waiting = row.kind === 'permission' ? '等待授權' : '等待回應'
-          const icon = iconFor(waiting, row.key)
+          const icon = row.kind === 'accept' ? { glyph: CARD_STATE.review!.glyph, color: BOARD_THEME.self } : iconFor(row.kind === 'permission' ? '等待授權' : '等待回應', row.key)
           return <Box key={`task-pending-row:${i}`} flexDirection="row" height={1} width={cols} flexShrink={0}>
             {quiet('edge', '│')}
             <Text color={icon.color}>{`${icon.glyph} `}</Text>
-            <Text color={icon.labelColor}>{`${row.kind === 'permission' ? '待授權' : '待回答'} `}</Text>
-            <Box key={`task-pending-name:${i}`} width={Math.max(0, cols - 11)} height={1} flexShrink={0}><Text color={BOARD_THEME.text1} wrap="truncate-end">{cut(row.name, Math.max(1, cols - 11))}</Text></Box>
+            <Box key={`task-pending-name:${i}`} width={Math.max(0, cols - 4)} height={1} flexShrink={0}><Text color={BOARD_THEME.text1} wrap="truncate-end">{cut(row.name, Math.max(1, cols - 4))}</Text></Box>
             {quiet('edge-end', '│')}
           </Box>
         })}
         <Box key="task-pending-end" flexDirection="row" height={1} width={cols} flexShrink={0}>
           {quiet('corner', '╰ ')}
           <Button key="pending-show" label="看問題 9" plain onPress={pressShow} />
-          {primaryRow && primaryRow.kind !== 'question' && quiet('sep', '  ·  ')}
-          {primaryRow && primaryRow.kind !== 'question' && <Button key="pending-later" label="先放後面 8" plain onPress={pressLater} />}
-          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - 2 - width('看問題 9') - (primaryRow && primaryRow.kind !== 'question' ? width('  ·  先放後面 8') : 0) - 2))}╯`)}
+          {sessionRow(primaryRow) && quiet('sep', '  ·  ')}
+          {sessionRow(primaryRow) && <Button key="pending-later" label="先放後面 8" plain onPress={pressLater} />}
+          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - 2 - width('看問題 9') - (sessionRow(primaryRow) ? width('  ·  先放後面 8') : 0) - 2))}╯`)}
         </Box>
-      </Box>, { seen: () => { remember('⊛', '待授權'); remember('◊', '待回答') } })
+      </Box>, { seen: () => { remember('⊛', '待授權'); remember('◊', '待回答'); if (buckets.attention.some(row => row.kind === 'accept')) remember('⍚', '待驗收') } })
       const sectionsList: [string, PanelCard[], string][] = [['進行中', buckets.lines, 'lines'], ['會話', buckets.sessions, 'sessions'], ['外派', buckets.runs, 'runs']]
       for (const [label, list, name] of sectionsList) {
         put(2, () => sectionHeader(label))
         list.forEach((card, i) => cardBlock(card, name, i))
       }
-      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(primaryRow && primaryRow.kind !== 'question' ? ['pending-later'] : [])] : []), ...cards.flatMap(card => [`name:${card.key}`, ...(card.key === taskSel && byKey(card.key) ? [`show:${card.key}`, ...(byKey(card.key)!.archived ? [`unarchive:${card.key}`] : [])] : [])]), ...commanderKeys, 'density', 'legend']
+      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(sessionRow(primaryRow) ? ['pending-later'] : [])] : []), ...cards.flatMap(card => [`name:${card.key}`, ...(card.key === taskSel && byKey(card.key) ? [`show:${card.key}`, ...(byKey(card.key)!.archived ? [`unarchive:${card.key}`] : [])] : [])]), ...commanderKeys, 'density', 'legend']
       pinMovedSelection()
       return shell(taskSel)
     }

@@ -7,6 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { taskBoardModel, taskBoardText, rekeyBuckets } from "../skills/worktree-console/scripts/task-view.mjs";
 import { makeTask, cli } from "./fixtures/task-cli.mjs";
+import { rowProblems } from "../skills/worktree-console/scripts/question-card.mjs";
 
 const now = new Date(2026, 9, 7, 14, 6).getTime();
 const session = (line, kind, minutes = 8) => ({ handle: line, cwd: `/work/${line}`, branch: line, status: { kind }, agent: { stateStartedAt: now - minutes * 60000 } });
@@ -502,20 +503,21 @@ test("受阻葉子優先於進行與待驗收，工作線時間保留最新變�
 
 test("demo 的範例任務：三個桶與待決列照 demo 的內容", () => {
   const { buckets, timelineRows } = demoBoard().taskBoard;
-  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["waiting", "fork panel v2"], ["permission", "Ghostty 安裝版更新"]]);
+  // fork panel v2 ended its turn without a menu: it is a session that stopped, not a question for Hannah.
+  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["permission", "要看一眼｜Ghostty 安裝版更新｜分頁在等你授權"]]);
   assert.deepEqual(buckets.lines.map((line) => [line.name, line.state, line.executor, line.progress]), [
     ["task-state M1", "working", "Codex", { done: 1, total: 3 }],
     ["M2 在途與交接", "queued", null, { done: 0, total: 5 }],
   ]);
   assert.equal(buckets.lines[1].at, null);
-  assert.deepEqual(buckets.sessions.map((s) => [s.name, s.state, s.detail]), [["reviewer（S3）", "idle", "D3 未回"], ["observer（S5）", "unknown", "狀態讀不到"]]);
+  assert.deepEqual(buckets.sessions.map((s) => [s.name, s.state, s.detail]), [["fork panel v2", "idle", ""], ["reviewer（S3）", "idle", "D3 未回"], ["observer（S5）", "unknown", "狀態讀不到"]]);
   assert.deepEqual(buckets.runs.map((run) => [run.name, run.state, run.detail]), [
-    ["結果提交（D3）", "running", "完成傳播 · r-M1-03"], ["整合 smoke（D2）", "interrupted", "host 中斷 · 待續跑"], ["claim 核對（D4）", "queued", "待啟動"],
+    ["結果提交（D3）", "running", "完成傳播"], ["整合 smoke（D2）", "interrupted", "host 中斷 · 待續跑"], ["claim 核對（D4）", "queued", "待啟動"],
   ]);
   assert.deepEqual(timelineRows.map((row) => `${row.time} ${row.text}`), ["13:10 Herdr tidy · 驗收通過", "13:25 store 交易 · 交付", "13:30 完成傳播 · 開始", "13:35 Ghostty 實機檢查 · 交付", "15:22 Herdr keymap · 驗收通過"]);
 });
 
-test("只有 items／reports／events 的精簡狀態：每個頂層群組當一條線，完成、停泊、等你的群組不列，外派與待決是空的", () => {
+test("只有 items／reports／events 的精簡狀態：每個頂層群組當一條線，完成、停泊、等你的群組不列，外派與待決是空的（群組名不是題目）", () => {
   const state = reduced([
     group("working", "doing", { order: 0 }), leaf("w1", "working", "doing"), leaf("w2", "working", "done"),
     group("queued", "queued", { order: 1, nextAction: "M1 驗收後" }), leaf("q1", "queued", "queued"),
@@ -527,7 +529,7 @@ test("只有 items／reports／events 的精簡狀態：每個頂層群組當一
   const { buckets } = bucketsOf(state);
   assert.deepEqual(buckets.lines.map((line) => [line.name, line.state]), [["blocked", "blocked"], ["working", "working"], ["queued", "queued"]]);
   assert.deepEqual(buckets.lines.map((line) => line.executor), [null, null, null]);
-  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["question", "waiting"]]);
+  assert.deepEqual(buckets.attention, []);
   assert.deepEqual([buckets.sessions, buckets.runs], [[], []]);
 });
 
@@ -538,17 +540,50 @@ test("等你的葉子不藏住整條線：混合群組依其他葉子的狀態�
   assert.deepEqual(buckets.attention, []);
 });
 
-test("整組都在等你的群組自成一列「待回答 群組名」，排在 session 之後、狀態題之前；已有題目或 session 在等的不重複", () => {
+test("群組名（「等我」「等別人」）與停著的 session 不算待決：待決只列題目，停著的 session 列在會話", () => {
   const state = reduced([
-    group("only", "waiting", { order: 0 }), leaf("o1", "only", "waiting"), leaf("o2", "only", "waiting"),
-    group("asked", "waiting", { order: 1 }), leaf("k1", "asked", "waiting"),
+    group("等我", "waiting", { order: 0 }), leaf("o1", "等我", "waiting"), leaf("o2", "等我", "parked"),
+    group("等別人", "waiting", { order: 1 }), leaf("k1", "等別人", "waiting", { waitingOn: "等 Chris review" }),
     group("work", "doing", { order: 2 }), leaf("w1", "work", "doing"),
   ], { lines: [], questions: [{ id: "q1", text: "問題一", status: "open", affectedItemIds: ["k1"] }, { id: "q2", text: "問題二", status: "open", affectedItemIds: [] }] });
-  const session = { handle: "w", paneKey: "w", cwd: "/w/w", branch: "wait-session", status: { kind: "waiting", raw: "" }, agent: { sessionId: "s-w", stateStartedAt: 0 } };
+  const session = { handle: "w", paneKey: "w", cwd: "/w/w", branch: "docs-1127", status: { kind: "waiting", raw: "" }, agent: { sessionId: "s-w", stateStartedAt: 0 } };
   const { buckets } = bucketsOf(state, [session]);
-  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["waiting", "wait-session"], ["question", "only"], ["question", "問題一"], ["question", "問題二"]]);
-  assert.equal(buckets.attention[1].sessionId, null);
+  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.group, row.name]), [["question", "answer", "要回答｜問題一"], ["question", "answer", "要回答｜問題二"]]);
+  assert.deepEqual(buckets.sessions.map((row) => [row.name, row.state]), [["docs-1127", "idle"]]);
   assert.deepEqual(buckets.lines.map((line) => line.name), ["work"]);
+});
+
+test("待決分三組：要回答、要驗收（Hannah 驗收的）、要看一眼（開著選單或授權的分頁、寫著等 Hannah 的項目），每列都守列格式", () => {
+  const review = (reportId, at, reviewer = "Hannah") => ({ review: { reviewer, reportId, requestedAt: at, revisitAt: "2026-10-09T00:00:00Z", nextAction: "核對完成證據" } });
+  const state = reduced([
+    group("page", "review", { order: 0, title: "回壓交期頁" }), leaf("p1", "page", "review", { title: "第一版", ...review("r1", "2026-10-06T01:00:00Z") }), leaf("p2", "page", "review", { title: "第二版", ...review("r2", "2026-10-06T05:00:00Z") }),
+    group("scout", "review", { order: 1, title: "偵察" }), leaf("s1", "scout", "review", { title: "盤點票狀態", ...review("r3", "2026-10-06T02:00:00Z", "總指揮") }),
+    group("wait", "waiting", { order: 2, title: "帳戶" }), leaf("h1", "wait", "waiting", { title: "搬家帳戶", waitingOn: "等 Hannah 登入看狀態" }),
+  ], {
+    lines: [],
+    reports: [{ id: "r1", itemId: "p1", evidence: ["/n/lines/page/report-1.md"] }, { id: "r2", itemId: "p2", evidence: ["/n/lines/page/report-2.md"], summary: "第二版做完" }, { id: "r3", itemId: "s1", evidence: ["/n/scout.md"] }],
+    questions: [{ id: "q1", status: "open", subject: "修改報工紀錄", text: "先用墊片上線還是前端延後？", situation: "前端 12-14、後端 12-15", options: ["先用墊片上線", "前端延後"], consequences: ["照日期上", "晚一天"], recommendation: "先用墊片上線", ifUnanswered: "照建議做" }],
+  });
+  const menu = { handle: "m", paneKey: "m", cwd: "/w/m", branch: "zoom-1127", status: { kind: "waiting", raw: "", menu: [{ question: "要哪一版？" }] }, agent: { sessionId: "s-m", stateStartedAt: 0 } };
+  const idle = { handle: "i", paneKey: "i", cwd: "/w/i", branch: "panel-align-1124", status: { kind: "waiting", raw: "" }, agent: { sessionId: "s-i", stateStartedAt: 0 } };
+  const { buckets } = bucketsOf(state, [menu, idle]);
+  assert.deepEqual(buckets.attention.map((row) => [row.group, row.name]), [
+    ["answer", "要選｜修改報工紀錄：先用墊片上線還是前端延後？｜建議 先用墊片上線"],
+    ["accept", "要驗收｜回壓交期頁｜第二版做完｜2 項一起驗｜等了 31 小時"],
+    ["glance", "要看一眼｜zoom-1127｜分頁開著選單：要哪一版？"],
+    ["glance", "要看一眼｜帳戶：搬家帳戶｜等 Hannah 登入看狀態"],
+  ]);
+  for (const row of buckets.attention) assert.deepEqual(rowProblems(row.name), [], row.name);
+  assert.deepEqual(buckets.attention[0].card, ["【要你決定】修改報工紀錄：先用墊片上線還是前端延後？", "現況：前端 12-14、後端 12-15", "要選：", "  a. 先用墊片上線（建議） — 照日期上", "  b. 前端延後 — 晚一天", "不回答的話：照建議做"]);
+  assert.ok(buckets.sessions.some((row) => row.name === "panel-align-1124" && row.state === "idle"), "a pane that ended its turn is a session card");
+});
+
+test("列格式規則擋下壞列：第一格不是動作、沒有對象、有內部編號、換行", () => {
+  assert.deepEqual(rowProblems("要選｜修改報工紀錄：先墊片？｜建議 墊片"), []);
+  assert.match(rowProblems("待回答 等我").join(), /第一格/);
+  assert.match(rowProblems("要選｜").join(), /第二格/);
+  assert.match(rowProblems("要選｜前端早於後端一天怎麼辦（74e77870）").join(), /內部編號「74e77870」/);
+  assert.match(rowProblems("要驗收｜a\nb").join(), /換行/);
 });
 
 test("子項全部取消的群組不是一條線，也不進待決", () => {
@@ -569,8 +604,8 @@ test("完整狀態有 lines 時用線：項目靠 lineId 綁線，沒綁線的�
   });
   const { buckets } = bucketsOf(state);
   assert.deepEqual(buckets.lines.map((line) => [line.name, line.executor, line.progress]), [["線一", "Codex", { done: 0, total: 2 }]]);
-  assert.deepEqual(buckets.runs.map((run) => [run.name, run.state, run.detail]), [["第一次", "running", "g1 · r1"]]);
-  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["question", "要不要先合併？"]]);
+  assert.deepEqual(buckets.runs.map((run) => [run.name, run.state, run.detail]), [["第一次", "running", "g1"]]);
+  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["question", "要回答｜要不要先合併？"]]);
 });
 
 test("外派只列進行中的 run：完成的不列，run 沒有標籤時用項目名，中斷／未確認顯示 nextAction", () => {
@@ -583,16 +618,17 @@ test("外派只列進行中的 run：完成的不列，run 沒有標籤時用項
     ],
   });
   const { buckets } = bucketsOf(state);
-  assert.deepEqual(buckets.runs.map((run) => [run.name, run.state, run.detail]), [["a", "lost", "核對原執行身分"], ["b", "queued", "b · wait"]]);
+  assert.deepEqual(buckets.runs.map((run) => [run.name, run.state, run.detail]), [["a", "lost", "核對原執行身分"], ["b", "queued", "b"]]);
   assert.equal(buckets.runs[1].at, null);
 });
 
-test("會話列出所有非總指揮的 session（任何狀態），已在待決框或線上的不重複", () => {
+test("會話列出所有非總指揮的 session（任何狀態），已在待決框或線上的不重複；停著沒開選單的算閒置", () => {
   const state = reduced([group("g", "doing"), leaf("a", "g", "doing")]);
   const session = (handle, kind, raw = "") => ({ handle, paneKey: handle, cwd: `/w/${handle}`, branch: handle, status: { kind, raw }, agent: { sessionId: `s-${handle}`, stateStartedAt: 0 } });
-  const { buckets } = bucketsOf(state, [session("console", "busy"), session("idle1", "idle"), session("busy1", "busy"), session("wait1", "waiting"), session("perm1", "permission"), session("odd", "weird")]);
-  assert.deepEqual(buckets.sessions.map((s) => [s.name, s.state]), [["idle1", "idle"], ["busy1", "working"], ["odd", "unknown"]]);
-  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["waiting", "wait1"], ["permission", "perm1"]]);
+  const asking = { ...session("ask1", "waiting"), status: { kind: "waiting", raw: "", menu: [{ question: "選哪個？" }] } };
+  const { buckets } = bucketsOf(state, [session("console", "busy"), session("idle1", "idle"), session("busy1", "busy"), session("wait1", "waiting"), asking, session("perm1", "permission"), session("odd", "weird")]);
+  assert.deepEqual(buckets.sessions.map((s) => [s.name, s.state]), [["idle1", "idle"], ["busy1", "working"], ["wait1", "idle"], ["odd", "unknown"]]);
+  assert.deepEqual(buckets.attention.map((row) => [row.kind, row.name]), [["waiting", "要看一眼｜ask1｜分頁開著選單：選哪個？"], ["permission", "要看一眼｜perm1｜分頁在等你授權"]]);
 });
 
 test("時間線只列交付、驗收通過、退回、開始、取消、重開，標成「項目名 · 動作」；加入、更新、搬移不列", () => {
@@ -616,17 +652,18 @@ test("buckets 的 session 列改用 focus 的 paneKey@… 鍵，題目與線的�
   const session = (handle, kind) => ({ handle, paneKey: handle, cwd: `/w/${handle}`, branch: handle, status: { kind, raw: "" }, agent: { sessionId: `s-${handle}`, stateStartedAt: 0 } });
   const { buckets } = bucketsOf(state, [session("wait1", "waiting"), session("perm1", "permission"), session("idle1", "idle"), session("busy1", "busy")]);
   const keyed = rekeyBuckets(buckets, new Map([["wait1", "wait1@9"], ["idle1", "idle1@kind:q"]]));
-  assert.deepEqual(keyed.attention.map((row) => row.key), ["wait1@9", "perm1", "question:q1"]);
-  assert.deepEqual(keyed.sessions.map((row) => row.key), ["idle1@kind:q", "busy1"]);
+  assert.deepEqual(keyed.attention.map((row) => row.key), ["question:q1", "perm1"]);
+  assert.deepEqual(keyed.sessions.map((row) => row.key), ["wait1@9", "idle1@kind:q", "busy1"]);
   assert.deepEqual(keyed.lines, buckets.lines);
   assert.deepEqual(keyed.runs, buckets.runs);
 });
 
 test("只有 Markdown 的任務（沒有 canonical state）也帶 buckets：session 依狀態進待決框或會話，沒有 session 的線進進行中", () => {
   const withKey = (line, kind, minutes) => ({ ...session(line, kind, minutes), paneKey: `pane-${line}`, agent: { sessionId: `s-${line}`, stateStartedAt: now - minutes * 60000 } });
-  const input = fixture({ sessions: [withKey("wait", "idle", 18), withKey("busy", "busy", 1), withKey("ask", "waiting", 3), withKey("perm", "permission", 4)] });
+  const asking = { ...withKey("ask", "waiting", 3), status: { kind: "waiting", menu: [{ question: "選哪個？" }] } };
+  const input = fixture({ sessions: [withKey("wait", "idle", 18), withKey("busy", "busy", 1), asking, withKey("perm", "permission", 4)] });
   const { buckets } = taskBoardModel(input);
-  assert.deepEqual(buckets.attention.map((row) => [row.key, row.kind, row.name, row.sessionId]), [["pane-ask", "waiting", "ask", "s-ask"], ["pane-perm", "permission", "perm", "s-perm"]]);
+  assert.deepEqual(buckets.attention.map((row) => [row.key, row.kind, row.name, row.sessionId]), [["pane-ask", "waiting", "要看一眼｜ask｜分頁開著選單：選哪個？", "s-ask"], ["pane-perm", "permission", "要看一眼｜perm｜分頁在等你授權", "s-perm"]]);
   assert.deepEqual(buckets.sessions.map((row) => [row.key, row.name, row.state]), [["pane-wait", "報工占用提示", "idle"], ["pane-busy", "補齊測試", "working"]]);
   // A line without a live session is listed while unfinished (blocked, or not connected); the finished 匯出格式 is not.
   assert.deepEqual(buckets.lines.map((row) => [row.key, row.name, row.state, row.detail]), [

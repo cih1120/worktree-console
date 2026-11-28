@@ -9,9 +9,10 @@ import { datetime } from "./task-core-schema.mjs";
 import { DISPLAY_LIMITS } from "./task-schema.mjs";
 import { effectiveLineId } from "./task-fork-lines.mjs";
 import { activeRun } from "./task-runs.mjs";
+import { cardRefusal } from "./question-card.mjs";
 
 // Fork-only typed commands for the owner-facing records; the core command set stays untouched.
-export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
+export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "question withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
 export const FORK_FLAG_OPTIONS = Object.freeze({
   "over-quota": { type: "boolean" },
   notes: { type: "string" }, header: { type: "boolean" },
@@ -22,6 +23,7 @@ export const FORK_FLAG_OPTIONS = Object.freeze({
   round: { type: "string" }, via: { type: "string" }, expect: { type: "string" },
   from: { type: "string", multiple: true }, into: { type: "string" }, merge: { type: "string", multiple: true }, move: { type: "string", multiple: true }, continues: { type: "string", multiple: true },
   on: { type: "string" }, until: { type: "string" }, "wait-on": { type: "string" }, decision: { type: "string" }, resume: { type: "boolean" }, yes: { type: "boolean" }, preview: { type: "boolean" }, "blocked-by": { type: "string", multiple: true }, "clear-blocked": { type: "boolean" },
+  subject: { type: "string" }, situation: { type: "string" }, consequence: { type: "string", multiple: true }, "if-unanswered": { type: "string" }, menu: { type: "boolean" }, ids: { type: "boolean" }, since: { type: "string" },
   report: { type: "string" }, none: { type: "string" }, group: { type: "boolean" }, "group-title": { type: "string" }, class: { type: "string" },
 });
 const FORK_ONLY = new Set([...FORK_COMMANDS.filter((name) => name !== "rename"), "run start", "run submit", "question answer", "decision record", "claim reconcile", "item regroup", "item close"]);
@@ -86,7 +88,18 @@ const needNext = (v, command) => {
   if (v.next === undefined) fail("NEXT_REQUIRED", `小項須附下一步：task ${command} --title ${v.title ?? "<名稱>"} --criterion <完成條件> --next <動詞＋對象，≤26 格>`);
 };
 // A group is asked for by name (--group); an add that forgot --criterion used to leave an empty group nobody closes.
+// A group is named for the thing (a ticket, a page, a line), never for when or to which commander it was handed out
+// (2026-11-28 Hannah chose 「分組不帶版號」): 28 of 35 open groups were 「11-26 v85 Hannah 交辦」 and the like.
+// Product versions such as v0.7.0 or v2 are names and pass; a commander generation (v85), a date, or 交辦／新要求 do not.
+// A commander generation has two or more digits (v85); v2／v3 are product majors. A date is month-day with a two-digit day.
+const DATED_GROUP = /(?<![\w.])v\d{2,}(?![\w.])|(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)|(?<![\w.])(?:1[0-2]|0?[1-9])[-/](?:[0-2]\d|3[01])(?![\w.])|交辦|新要求|出門前/i;
+export function checkGroupTitle(title, command) {
+  const found = typeof title === "string" ? DATED_GROUP.exec(title)?.[0] : null;
+  if (found) fail("GROUP_TITLE_DATED", `大項名稱「${title}」有「${found}」：大項用事情命名（票名、畫面、工作線），哪天交辦、第幾任總指揮寫在小項的 --source。改名後重送：task ${command} --group-title <事情名稱> …`);
+}
 export function checkItemShape(v, command) {
+  if (v.group) checkGroupTitle(v.title, command);
+  if (v["group-title"] !== undefined) checkGroupTitle(v["group-title"], command);
   if (v.group && v.criterion) fail("INVALID_COMMAND", "--group 建的是大項，不帶 --criterion；要大項加第一個小項用 --group-title <大項名稱>");
   if (v.group && v["group-title"] !== undefined) fail("INVALID_COMMAND", "--group 與 --group-title 擇一");
   if (!v.criterion && !v.group) fail("CRITERION_REQUIRED", `小項要 --criterion <完成條件>；開大項用 --group-title <大項名稱> 與第一個小項一起建立：task ${command} --group-title <大項> --title <小項> --criterion <完成條件> --next <下一步>（只建空大項才用 --group）`);
@@ -245,8 +258,11 @@ export function forkFlagEnvelope(operation, v, state) {
     case "item regroup": return { data: {} };
     case "item supersede": return { data: { from: v.from ?? [], into: v.into, merge: v.merge ?? [], move: v.move ?? [] } };
     case "rename": return { data: { title: v.title } };
-    case "question ask": return { data: { text: v.text, options: v.option ?? [], ...(v.recommend !== undefined ? { recommendation: v.recommend } : {}), ...(v.source !== undefined ? { sourceRef: v.source } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
+    case "question ask": return { data: { text: v.text, options: v.option ?? [], ...(v.recommend !== undefined ? { recommendation: v.recommend } : {}), ...(v.source !== undefined ? { sourceRef: v.source } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}),
+      ...(v.subject !== undefined ? { subject: v.subject } : {}), ...(v.situation !== undefined ? { situation: v.situation } : {}), ...(v.consequence !== undefined ? { consequences: v.consequence } : {}),
+      ...(v["if-unanswered"] !== undefined ? { ifUnanswered: v["if-unanswered"] } : {}), ...(v.menu ? { via: "menu" } : {}) } };
     case "question answer": return { data: { id: v.id, answer: v.answer, ...answerOperations(v) } };
+    case "question withdraw": return { data: { id: v.id, reason: v.reason } };
     case "decision record": return { data: { ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...(v.supersedes ? { supersedes: v.supersedes } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "authorization record": return { data: { ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...one("scope"), ...(v.expires !== undefined ? { expiresAt: v.expires } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "authorization use": return { data: { id: v.id } };
@@ -388,6 +404,14 @@ export function forkOperation(root, state, command, data, now) {
       return { title: state.title };
     }
     case "question ask": return askQuestion(state, data);
+    // A question nobody needs answered any more leaves 待決 with its reason; it is never counted as her answer.
+    case "question withdraw": {
+      keys(data, ["id", "reason"]);
+      const question = find(state, "questions", text(data.id, "id"));
+      if (question.status !== "open") fail("QUESTION_CLOSED", `問題 ${question.id} 已${question.status === "answered" ? "回答" : "撤回"}`);
+      question.status = "withdrawn"; question.withdrawnReason = text(data.reason, "reason"); question.withdrawnAt = now;
+      return { id: question.id, status: question.status };
+    }
     case "authorization record": {
       keys(data, ["id", "text", "sourceRef", "scope", "expiresAt", "supersedes", "affectedItemIds", "at"]);
       return add(state, "authorizations", { id: data.id ?? randomUUID(), text: text(data.text, "text"), sourceRef: text(data.sourceRef, "sourceRef"), scope: data.scope ?? "task", status: "active",
@@ -417,7 +441,7 @@ export function fitDisplay(value, max) {
   if (typeof value !== "string" || (displayWidth(value) <= max && !hasControl(value))) return { shown: value };
   return { shown: clipWidth(value, max), full: value };
 }
-const FULL_FIELDS = { items: [["title", DISPLAY_LIMITS.title], ["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]], lines: [["label", DISPLAY_LIMITS.label]], runs: [["label", DISPLAY_LIMITS.label]], reports: [["summary", DISPLAY_LIMITS.summary]], questions: [["text", DISPLAY_LIMITS.questionText]] };
+const FULL_FIELDS = { items: [["title", DISPLAY_LIMITS.title], ["nextAction", DISPLAY_LIMITS.nextAction], ["waitingOn", DISPLAY_LIMITS.waitingOn]], lines: [["label", DISPLAY_LIMITS.label]], runs: [["label", DISPLAY_LIMITS.label]], reports: [["summary", DISPLAY_LIMITS.summary]] };
 /** Sets `row[field]` to the panel copy of `value` and keeps the full wording only when it was cut. */
 export function putDisplay(row, field, value, max) {
   const { shown, full } = fitDisplay(value, max);
@@ -442,20 +466,37 @@ function putOptions(question, options) {
   if (fitted.some((entry) => entry.full !== undefined)) question.optionsFull = [...options];
   else delete question.optionsFull;
 }
+const CARD_KEYS = ["subject", "situation", "ifUnanswered"];
+const oneLineText = (value, name) => text(value, name).replace(/[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200c\u200e-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+/gu, " ").replace(/ {2,}/g, " ").trim();
 function askQuestion(state, data) {
-  keys(data, ["id", "text", "options", "recommendation", "sourceRef", "affectedItemIds"]);
+  keys(data, ["id", "text", "options", "recommendation", "sourceRef", "affectedItemIds", "subject", "situation", "consequences", "ifUnanswered", "via"]);
   if (data.options !== undefined && !Array.isArray(data.options)) fail("INVALID_COMMAND", "options 必須是陣列");
+  if (data.consequences !== undefined && (!Array.isArray(data.consequences) || data.consequences.some((entry) => typeof entry !== "string"))) fail("INVALID_COMMAND", "consequences 必須是字串陣列");
+  if (data.via !== undefined && data.via !== "menu") fail("INVALID_COMMAND", "via 只接受 menu");
+  // Only the menu hook files a menu question, under its auq- id; --menu is not a way around the card rule.
+  if (data.via === "menu" && !String(data.id ?? "").startsWith("auq-")) fail("INVALID_COMMAND", "--menu 只給選單 hook 用（id 以 auq- 開頭）；一般題目照題目卡寫齊");
   // Asking again under the same id is a rewrite of that question, never a second copy.
   const existing = data.id === undefined ? null : state.questions.find((entry) => entry.id === data.id);
   if (existing && existing.status !== "open") fail("QUESTION_CLOSED", `問題 ${existing.id} 已${existing.status === "answered" ? "回答" : "撤回"}，不可重問；要問新的請換 id`);
-  const question = existing ?? { id: data.id ?? randomUUID(), status: "open" };
-  putDisplay(question, "text", text(data.text, "text"), DISPLAY_LIMITS.questionText);
+  const question = existing ? structuredClone(existing) : { id: data.id ?? randomUUID(), status: "open" };
+  // The whole wording is the text: nothing is clipped, so no later commander has only a fragment to rewrite from.
+  question.text = oneLineText(data.text, "text");
+  delete question.textFull;
   if (!existing || data.options !== undefined) putOptions(question, data.options ?? []);
   if (!existing || data.affectedItemIds !== undefined) question.affectedItemIds = data.affectedItemIds ?? [];
   for (const key of ["recommendation", "sourceRef"]) if (data[key] !== undefined) question[key] = data[key];
+  for (const key of CARD_KEYS) if (data[key] !== undefined) question[key] = oneLineText(data[key], key);
+  if (data.via !== undefined) question.via = data.via;
+  // New options without new consequences would pair the old consequences with options they were not written for.
+  if (data.consequences !== undefined) question.consequences = data.consequences.map((entry) => oneLineText(entry, "consequence"));
+  else if (existing && data.options !== undefined) delete question.consequences;
+  if (question.consequences !== undefined && question.consequences.length !== question.options.length) fail("INVALID_COMMAND", `--consequence 要和 --option 一樣多（現在 ${question.consequences.length} 個後果、${question.options.length} 個選項），照選項順序各寫一個`);
+  if (!question.options.length) delete question.consequences;
   // New options without a recommendation would leave the old one pointing at an option that is gone.
   if (existing && data.options !== undefined && data.recommendation === undefined) delete question.recommendation;
-  if (existing) return { id: question.id, reasked: true };
+  const refusal = cardRefusal(question);
+  if (refusal) fail("QUESTION_INCOMPLETE", refusal);
+  if (existing) { Object.assign(existing, question); for (const key of Object.keys(existing)) if (!(key in question)) delete existing[key]; return { id: question.id, reasked: true }; }
   return add(state, "questions", question);
 }
 
