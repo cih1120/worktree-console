@@ -67,9 +67,9 @@ are English.
 
 ## Presence (fork)
 
-- `presence.mjs` 共用 `${WORKTREE_CONSOLE_HOME:-~/.config/worktree-console}/presence.json`；離線只由明確 `hannah online` 清除，該指令也清除不交接。檔案遺失或損壞視為在線。
-- 離線或不交接時，自動交棒仍寫說明但不開接班對話；watcher 暫停快取交棒（不交接時保留續命，離線時連第一次續命也不送），手動交棒照常。離線對所有 session 拒絕 AskUserQuestion，不登記選單；一般訊息先提醒本人執行 `hannah online`，自動訊息維持離線。
-- 離線不是授權：推送、部署、合併、改設定仍等 Hannah 明確點頭。測試在 `test/presence.test.mjs` 與三個讀取入口原有測試檔。
+- 離座（2026-11-29 Hannah）：`presence.mjs` 共用 `${WORKTREE_CONSOLE_HOME:-~/.config/worktree-console}/presence.json`（`away`；舊檔的 `offline: true` 讀成離座，檔案遺失或損壞視為在座）。開關只有三個入口：她打的整則訊息「離座／回座／away／back」（`presenceTrigger`，ask-panel 的 UserPromptSubmit 在模型讀到前就切，任何 session、不看 askPanel 開關）、面板控制列的「離座／回座」鈕（`hannah away|back --json`）、`console.mjs hannah away|back`（`offline`／`online` 是舊名）。「（中控台」開頭的訊息什麼都不附，「<」開頭的自動訊息只附離座規則，兩者都不切；`sendText`（`send`／`reply`）拒送開關字。`back` 也清除不交接。
+- 離座時工作照跑：自動交棒照常開接班對話、續命與快取交棒照常；只有 `noHandoff`（`--no-handoff`、`hannah no-handoff on`）讓自動交棒只寫說明、watcher 不送快取交棒（續命保留），手動交棒照常。離座對所有 session 拒絕 AskUserQuestion，不登記選單；每則非中控台訊息附 `awayRules` 一行；takeover 收據的第一則只貼接手那段。回座時綁定任務的總指揮（`boundTask`，不看 askPanel）拿到 `task status` 範本只貼它，題目等她說「問我」；總指揮面板按「回座」再送 `commander-say --text back`（停下時才送，否則只提示）。
+- 離座不是授權：推送、部署、合併、改設定仍等 Hannah 明確點頭。測試在 `test/presence.test.mjs`、`test/ask-panel.test.mjs`、`test/auto-handoff.test.mjs`、`test/worktree-console-keepalive.test.mjs`、`test/task-digest.test.mjs`、`test/takeover.test.mjs`、`test/commander-actions.test.mjs`、`test/worktree-console-herdr.test.mjs`（send 拒送）與面板 mod 測試。
 
 ## Takeover (fork)
 

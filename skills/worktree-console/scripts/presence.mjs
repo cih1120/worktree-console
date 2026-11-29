@@ -5,13 +5,14 @@ import { randomUUID } from "node:crypto";
 
 // Keep hooks independent of lib.mjs, which imports auto-handoff itself.
 const presenceFile = (env) => path.join(env.WORKTREE_CONSOLE_HOME || path.join(os.homedir(), ".config", "worktree-console"), "presence.json");
-const empty = () => ({ offline: false, noHandoff: false, since: null, reason: null });
+const empty = () => ({ away: false, noHandoff: false, since: null, reason: null });
 
+// Files written before 1.12.0 say `offline`; it reads as away.
 export function readPresence(env = process.env) {
   try {
     const value = JSON.parse(fs.readFileSync(presenceFile(env), "utf8"));
     if (!value || typeof value !== "object" || Array.isArray(value)) return empty();
-    return { offline: value.offline === true, noHandoff: value.noHandoff === true, since: typeof value.since === "string" ? value.since : null, reason: typeof value.reason === "string" ? value.reason : null };
+    return { away: value.away === true || value.offline === true, noHandoff: value.noHandoff === true, since: typeof value.since === "string" ? value.since : null, reason: typeof value.reason === "string" ? value.reason : null };
   } catch {
     return empty();
   }
@@ -31,28 +32,63 @@ export function writePresence(patch, env = process.env) {
   return value;
 }
 
+export const goAway = (env = process.env, extra = {}) => writePresence({ away: true, since: readPresence(env).since ?? new Date().toISOString(), ...extra }, env);
+export const comeBack = (env = process.env) => writePresence(empty(), env);
+
+/** Local MM-DD HH:MM of an ISO time, or 不明. */
+export function sinceLabel(since) {
+  const at = new Date(since ?? NaN);
+  if (Number.isNaN(at.getTime())) return "不明";
+  const two = (n) => String(n).padStart(2, "0");
+  return `${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+// The whole message, trimmed, is the switch; a longer message that contains the word is an ordinary message.
+const TRIGGER = /^(離座|回座|away|back)\s*[。.!！]?$/i;
+/** "away" or "back" when the text is exactly one of Hannah's switch words, otherwise null. */
+export function presenceTrigger(text) {
+  const match = TRIGGER.exec(String(text ?? "").trim());
+  if (!match) return null;
+  return ["離座", "away"].includes(match[1].toLowerCase()) ? "away" : "back";
+}
+
+export const NOT_AUTHORIZATION = "離座不是授權：推送、部署、合併、改設定仍等她明確點頭。";
+
+/** The rules a session works by while she is away, as one context line. */
+export function awayRules(presence) {
+  return `（中控台自動提醒，不是使用者的新指令）Hannah 離座中（自 ${sinceLabel(presence.since)}）：不主動貼狀況或回報給她（她親口要的照給）；要她決定的事登記成題目卡並寫建議（總指揮用 task question ask，選單會被擋），不必等她的建議就照做，工作照跑${presence.noHandoff ? "（她要求不交接：自動交棒只寫說明、不開接班對話）" : ""}。${NOT_AUTHORIZATION}她打「回座」才恢復。`;
+}
+
 export function presenceMain(args, options = {}) {
   const env = options.env ?? process.env;
   const print = options.print ?? console.log;
   const [command, ...rest] = args;
-  let patch;
-  if (command === "offline") {
-    patch = { offline: true, since: readPresence(env).since ?? new Date().toISOString() };
+  const json = rest.at(-1) === "--json";
+  if (json) rest.pop();
+  let state;
+  if (command === "away" || command === "offline") {
+    const extra = {};
     for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === "--no-handoff") patch.noHandoff = true;
-      else if (rest[i] === "--reason" && rest[i + 1] && !rest[i + 1].startsWith("--")) patch.reason = rest[++i];
+      if (rest[i] === "--no-handoff") extra.noHandoff = true;
+      else if (rest[i] === "--reason" && rest[i + 1] && !rest[i + 1].startsWith("--")) extra.reason = rest[++i];
       else return usage();
     }
-  } else if (command === "online" && !rest.length) patch = empty();
-  else if (command === "no-handoff" && rest.length === 1 && ["on", "off"].includes(rest[0])) patch = { noHandoff: rest[0] === "on" };
-  else if (command !== "status" || rest.length) return usage();
-  const state = patch ? writePresence(patch, env) : readPresence(env);
-  print(`Hannah：${state.offline ? `離線（自 ${state.since ?? "不明"}${state.reason ? `，原因：${state.reason}` : ""}）` : "在線"}；不交接：${state.noHandoff ? "開" : "關"}`);
-  print("離線不是授權：推送、部署、合併、改設定仍等她明確點頭。");
+    state = goAway(env, extra);
+  } else if ((command === "back" || command === "online") && !rest.length) state = comeBack(env);
+  else if (command === "no-handoff" && rest.length === 1 && ["on", "off"].includes(rest[0])) state = writePresence({ noHandoff: rest[0] === "on" }, env);
+  else if (command === "status" && !rest.length) state = readPresence(env);
+  else return usage();
+  if (json) {
+    print(JSON.stringify({ ok: true, away: state.away, since: state.since, noHandoff: state.noHandoff }));
+    return 0;
+  }
+  print(`Hannah：${state.away ? `離座（自 ${state.since ?? "不明"}${state.reason ? `，原因：${state.reason}` : ""}）` : "在座"}；不交接：${state.noHandoff ? "開" : "關"}`);
+  print(NOT_AUTHORIZATION);
   return 0;
 
   function usage() {
-    print("用法：hannah offline [--no-handoff] [--reason <原因>] | online | no-handoff on|off | status");
+    if (json) print(JSON.stringify({ ok: false, reason: "用法：hannah away|back|status --json" }));
+    else print("用法：hannah away [--no-handoff] [--reason <原因>] | back | no-handoff on|off | status（offline／online 是 away／back 的舊名；最後加 --json 印 JSON）");
     return 1;
   }
 }

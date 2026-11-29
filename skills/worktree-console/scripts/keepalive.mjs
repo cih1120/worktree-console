@@ -114,8 +114,9 @@ export function keepaliveStep(
       }
       const tag = sessionTag(row, session);
       if (!rec) {
-        // Nobody answers while she is offline, and a session that handed in its run or handed off is finished with.
-        if (keepable(session, status) && typeof stopAt === "number" && now - stopAt >= KEEPALIVE_AFTER_MS && !presence.offline && !handedOff(agent?.sessionId)) {
+        // A session that handed in its run or handed off is finished with. Away does not stop keepalive: one ping per stop,
+        // then a cache handoff or expiry, keeps sessions ready for a successor and for her return.
+        if (keepable(session, status) && typeof stopAt === "number" && now - stopAt >= KEEPALIVE_AFTER_MS && !handedOff(agent?.sessionId)) {
           // Recorded, so the transcript is read once per stop rather than on every poll; a new stop clears it.
           if (deliveredOf(row, session)) rec = { phase: "expired", held: "delivered", handle: session.handle, sessionId: agent?.sessionId ?? null, stopAt };
           else {
@@ -136,9 +137,9 @@ export function keepaliveStep(
           if (blocked) {
             if (!rec.dispatchSince) lines.push(`[${tag}] 快取交棒暫緩：本 session 有外派在跑，跑完才會送出（快取可能先到期）\n${blocked}`);
             rec = { ...rec, sessionId: agent.sessionId ?? rec.sessionId ?? null, dispatchSince: rec.dispatchSince ?? now };
-          } else if (presence.offline || presence.noHandoff) {
-            // The cache runs out while she is away; a handoff sent after she returns would come too late, so the session just expires.
-            rec = { ...rec, phase: "expired", held: presence.offline ? "offline" : "no-handoff" };
+          } else if (presence.noHandoff) {
+            // She asked for no successors; a handoff sent after she lifts it would come too late, so the session just expires.
+            rec = { ...rec, phase: "expired", held: "no-handoff" };
           } else {
             const { dispatchSince, ...open } = rec;
             rec = { ...open, phase: "handing", handAt: now, tokens, sessionId: agent.sessionId ?? null, authority: scope.identity };

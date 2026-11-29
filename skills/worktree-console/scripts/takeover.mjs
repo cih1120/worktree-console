@@ -16,6 +16,7 @@ import { claimQuestion, isSuccessorHere, settleCommanderClaims, settling } from 
 import { adoptConsole, consoleHome } from "./lib.mjs";
 import { loadFocus, modsActive, modsActiveIn, pollSeen } from "./focus.mjs";
 import { transcriptOf } from "./cache-idle.mjs";
+import { readPresence } from "./presence.mjs";
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 function atomic(file, text) {
@@ -318,8 +319,10 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
     });
   }
   if (forHannah.length) console.log(["請 Hannah 做（只有她能打，不算進 status）：", ...forHannah].join("\n"));
-  // 範本 D: the first message to Hannah after a takeover starts with these lines as printed, then the 「狀況」 view.
-  if (!launch) console.log(["", "給 Hannah 的第一則（原樣貼，接著貼 task status）：", "```", `# 🔁 接手｜${tabName || `總指揮第 ${gen ?? "?"} 代`}｜接手檢查 ${count} 項過 ${ok} 項`, ...(misses.length ? ["沒過的：", ...misses] : []), ...forHannah.filter((row) => row.includes("/rename")).map((row) => `請你打：${row.replace(/^- [^：]+：/, "")}`), "```"].join("\n"));
+  // 範本 D: the first message to Hannah after a takeover starts with these lines as printed, then the 「狀況」 view, which waits
+  // for her 「回座」 while she is away.
+  const away = readPresence(env).away;
+  if (!launch) console.log(["", away ? "給 Hannah 的第一則（她離座中：只貼這段、不貼 task status，她打「回座」時 hook 會附上狀況）：" : "給 Hannah 的第一則（原樣貼，接著貼 task status）：", "```", `# 🔁 接手｜${tabName || `總指揮第 ${gen ?? "?"} 代`}｜接手檢查 ${count} 項過 ${ok} 項`, ...(misses.length ? ["沒過的：", ...misses] : []), ...forHannah.filter((row) => row.includes("/rename")).map((row) => `請你打：${row.replace(/^- [^：]+：/, "")}`), "```"].join("\n"));
   // Exit codes stay as they were; whether anything is left to do is on the receipt line.
   console.log(`takeover-receipt: gen=${gen ?? "未知"} pane=${pane} session=${session || "未知"} ok=${ok}/${count} hannah=${forHannah.length} status=${failed ? "failed" : ok === count ? "complete" : "incomplete"}`);
   if (launch && !failed && tabName) {

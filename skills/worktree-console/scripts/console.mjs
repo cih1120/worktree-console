@@ -66,6 +66,7 @@ import { readTaskTodos, renderTodos } from "./task-todos.mjs";
 import { beginSourceHandoff, recordTaskPane, markTaskHandoffUnknown, inspectTaskHandoff, handoffPayloadHash, confirmTaskHandoff, closeTaskSource } from "./task-handoff.mjs";
 import { readTask } from "./task-store.mjs";
 import { quotaLine, quotaRefusal, tightQuota } from "./quota.mjs";
+import { presenceMain, presenceTrigger, readPresence } from "./presence.mjs";
 import { coldMinutes } from "./cache-idle.mjs";
 import { dispatchBlock, enterHandoff, flagKeptNotice, flagPath, releaseFlag } from "../../../hooks/handoff-dispatch.mjs";
 
@@ -95,7 +96,7 @@ async function exitFlushed(code) {
   process.exit(code);
 }
 // presence parses its own flags; the shared parser below would reject --no-handoff and --reason.
-if (command === "hannah") await exitFlushed((await import("./presence.mjs")).presenceMain(rest));
+if (command === "hannah") await exitFlushed(presenceMain(rest));
 if (command === "notify") {
   let parsed;
   try { parsed = parseArgs({ args: rest, strict: true, options: { dir: { type: "string" }, line: { type: "string" }, text: { type: "string" }, report: { type: "string" }, id: { type: "string" } } }); }
@@ -458,6 +459,8 @@ async function focusOut(data, { change = null } = {}) {
   if (data.rows.scopeReason) payload.scopeReason = `任務範圍：${data.rows.scopeReason}；不顯示其他 session。`;
   const quota = tightQuota();
   if (quota) payload.quota = quotaLine(quota);
+  const presence = readPresence();
+  payload.presence = { away: presence.away, since: presence.since, noHandoff: presence.noHandoff };
   const model = taskModel(data);
   // facts feed live-state.json only; the pane never reads them.
   if (model) {
@@ -972,6 +975,11 @@ function childRunning(handle, lines) {
 }
 
 async function sendText(handle, tag, text) {
+  // Only Hannah flips her own presence; a session that typed her switch word into another pane would flip it for her.
+  if (presenceTrigger(text)) {
+    console.log(`[${tag}] 未送出：「${text.trim()}」是 Hannah 本人的離座開關，只能由她在分頁打或按面板按鈕`);
+    process.exit(1);
+  }
   const at = Date.now();
   let result = await deliver(handle, text);
   let note = "";

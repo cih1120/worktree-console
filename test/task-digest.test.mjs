@@ -264,7 +264,7 @@ test("digest 重開後的歷史報告只算進 +N history，已驗收（驗收�
   assert.doesNotMatch(result.out, /leaf-c/);
 });
 
-test("renderDigest：alerts 排第一段，逐項標出要處理、要核對、可恢復、到期與離線", () => {
+test("renderDigest：alerts 排第一段，逐項標出要處理、要核對、可恢復、到期與離座", () => {
   const past = "2020-01-01T00:00:00Z";
   const state = {
     title: "警告", revision: 3,
@@ -275,11 +275,11 @@ test("renderDigest：alerts 排第一段，逐項標出要處理、要核對、�
     runs: [{ id: "run-x-aaaa", itemId: "run-aaaa", status: "unknown", startedAt: past, nextAction: "看外派分頁還在不在" }],
     claims: [{ id: "claim-1-aaaa", role: "commander", generation: 4, phase: "launched" }, { id: "claim-0-aaaa", role: "commander", generation: 3, phase: "confirmed" }],
   };
-  const lines = renderDigest(state, { dir: "/tmp/t", now: NOW, presence: { offline: true, since: "2026-11-03T23:00:00+08:00", noHandoff: true } }).split("\n");
+  const lines = renderDigest(state, { dir: "/tmp/t", now: NOW, presence: { away: true, since: "2026-11-03T23:00:00+08:00", noHandoff: true } }).split("\n");
   const start = lines.findIndex((line) => line.startsWith("## alerts"));
   assert.equal(start, 2, lines.join("\n"));
   const alerts = lines.slice(start + 1, lines.findIndex((line, i) => i > start && line.startsWith("## ")));
-  assert.match(alerts.join("\n"), /\[離線\] Hannah 離線（自 2026-11-03T23:00:00\+08:00），不交接/);
+  assert.match(alerts.join("\n"), /\[離座\] Hannah 離座（自 2026-11-03T23:00:00\+08:00），不交接；工作照跑，不問她/);
   assert.match(alerts.join("\n"), /\[要處理\] 工作 run · run 外派查不到 → 看外派分頁還在不在/);
   assert.match(alerts.join("\n"), /\[要核對\] 交棒 commander 第 4 代未確認（launched）/);
   assert.doesNotMatch(alerts.join("\n"), /第 3 代/);
@@ -296,7 +296,7 @@ test("renderDigest：--section due 是 alerts 的舊名", () => {
 
 test("renderDigest：只開不交接時標 [不交接]，不說她離線", () => {
   const state = { title: "不交接", revision: 1, items: [] };
-  const out = renderDigest(state, { dir: "/tmp/t", now: NOW, presence: { offline: false, noHandoff: true } });
+  const out = renderDigest(state, { dir: "/tmp/t", now: NOW, presence: { away: false, noHandoff: true } });
   assert.match(out, /\[不交接\] 自動交棒暫停/);
-  assert.doesNotMatch(out, /離線|不問她/);
+  assert.doesNotMatch(out, /離座|不問她/);
 });

@@ -478,7 +478,7 @@ test("headless（claude -p）session 不交棒", () => {
 });
 
 for (const [name, presence, cache] of [
-  ["離線時自動交棒寫完說明便暫停，不開接班對話", { offline: true }, false],
+  ["離座加 --no-handoff 時自動交棒寫完說明便暫停，不開接班對話", { away: true, noHandoff: true }, false],
   ["不交接也會暫停快取交棒", { noHandoff: true }, true],
 ]) {
   test(name, () => {
@@ -493,12 +493,27 @@ for (const [name, presence, cache] of [
     assert.match(result.out, /不開接班對話/);
     assert.deepEqual(s.calls(), []);
     assert.equal(s.event().status, "held");
-    assert.equal(s.event().held, cache ? "no-handoff" : "offline");
+    assert.equal(s.event().held, "no-handoff");
     assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, "sessions", `${s.session}.json`))).done, true);
   });
 }
 
-test("離線仍允許手動交棒", async () => {
+// 2026-11-29 Hannah: work keeps running while she is away, successors included.
+for (const [name, presence] of [["離座時自動交棒照常開接班對話", { away: true }], ["舊的 offline 檔也照常開接班對話", { offline: true }]]) {
+  test(name, async () => {
+    const s = scenario([user("做事"), reply(HAIKU, 150_000)], { config: ON });
+    fs.mkdirSync(path.join(s.dir, "console"), { recursive: true });
+    fs.writeFileSync(path.join(s.dir, "console", "presence.json"), JSON.stringify(presence));
+    assert.equal(s.run("stop").json.decision, "block");
+    writeNote(s);
+    const result = s.run("stop");
+    assert.doesNotMatch(result.out, /不開接班對話/);
+    assert.notEqual(s.event().status, "held");
+    assert.ok(await closed(s), "the successor opens and the old tab closes");
+  });
+}
+
+test("離座仍允許手動交棒", async () => {
   const s = scenario([user("<command-name>/worktree-console:handoff</command-name>"), reply(HAIKU, 10_000)]);
   fs.mkdirSync(path.join(s.dir, "console"), { recursive: true });
   fs.writeFileSync(path.join(s.dir, "console", "presence.json"), JSON.stringify({ offline: true }));

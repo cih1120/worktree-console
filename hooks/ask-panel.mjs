@@ -3,6 +3,8 @@
 // AskUserQuestion menus are filed and answered by the pre/post hooks, a reply that ends on a chat question
 // blocks the Stop once, every prompt reminds the commander of the open questions, and a 「狀況」 prompt gets the printed
 // status view to paste. Menus are question cards (question-card.mjs); one that would not read alone is sent back. Off until `enable`.
+// Presence is not behind that switch: her typed 「離座」／「回座」 flips it in any session, and while she is away every menu is
+// refused and every prompt carries the away rules.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +14,7 @@ import { consoleRoleFor, quote } from "./console-handoff-role.mjs";
 import { taskIdentity } from "../skills/worktree-console/scripts/commander-scope.mjs";
 import { wordingWarnings } from "../skills/worktree-console/scripts/question-wording.mjs";
 import { displayWidth, graphemes } from "../skills/worktree-console/scripts/display-width.mjs";
-import { readPresence } from "../skills/worktree-console/scripts/presence.mjs";
+import { awayRules, comeBack, goAway, NOT_AUTHORIZATION, presenceTrigger, readPresence, sinceLabel } from "../skills/worktree-console/scripts/presence.mjs";
 import { DISPLAY_LIMITS } from "../skills/worktree-console/scripts/task-schema.mjs";
 import { CARD_FIELDS, internalId } from "../skills/worktree-console/scripts/question-card.mjs";
 
@@ -25,12 +27,18 @@ const RECOMMENDED = /\s*[(（]\s*(?:recommended|建議|推薦)\s*[)）]\s*$/i;
 const configFile = () => path.join(handoffHome(), "config.json");
 const enabled = () => readJson(configFile(), {}).askPanel?.enabled === true;
 
-// The task state folder of a registered commander bound to a task, or null.
-export function askTarget(sessionId, env = process.env) {
-  if (!enabled() || !env.HERDR_PANE_ID) return null;
+// The task state folder of the registered commander bound in this herdr pane, or null.
+export function boundTask(sessionId, env = process.env) {
+  if (!env.HERDR_PANE_ID) return null;
   const role = consoleRoleFor({ handle: env.HERDR_PANE_ID, sessionId: sessionId || env.CLAUDE_CODE_SESSION_ID, env });
-  if (role.kind !== "bound") return null;
-  const root = taskIdentity(role.task, env);
+  return role.kind === "bound" ? taskIdentity(role.task, env) : null;
+}
+
+// The bound task and its questions while the panel switch is on, or null.
+export function askTarget(sessionId, env = process.env) {
+  if (!enabled()) return null;
+  const root = boundTask(sessionId, env);
+  if (!root) return null;
   const state = readJson(path.join(root, "task-state.json"), null);
   return Array.isArray(state?.questions) ? { root, questions: state.questions } : null;
 }
@@ -138,8 +146,8 @@ export const unfinishedMenuIds = () => new Set(Object.values(readJson(menusFile(
 
 function preToolUse(input) {
   const presence = readPresence();
-  if (presence.offline && input.tool_name === "AskUserQuestion") {
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Hannah 離線（自 ${presence.since ?? "不明"}）：不開選單。照每題的建議做（推送、部署等對外動作仍等她），並用 task question ask 登記題目與建議，她回來再看。` } }));
+  if (presence.away && input.tool_name === "AskUserQuestion") {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Hannah 離座（自 ${sinceLabel(presence.since)}）：不開選單。照每題的建議做（推送、部署、合併、改設定仍等她），並用 task question ask 登記題目卡與建議，她回座後說「問我」再問。` } }));
     return;
   }
   const target = askTarget(input.session_id);
@@ -200,28 +208,63 @@ export function reminderText(root, open, unfinished = new Set()) {
 
 // 「狀況」 or 「<線> 狀況」, typed or sent by the panel's button.
 const STATUS_ASK = /^(?:(\S+)\s+)?狀況\s*[。.!！?？]?$/;
+const PASTE_AS_IS = "整段原樣貼出（不改寫、不重排、不加編號，也不要再跑一次 task status），最後可加「**補充**」最多 3 行，只寫狀態裡沒有的（測試網址或 port、合併狀態、報告草稿）";
+function statusView(root, line) {
+  const run = spawnSync(process.execPath, [CONSOLE_SCRIPT, "task", "status", ...(line ? ["--line", line] : []), "--dir", root], { encoding: "utf8", timeout: 4000, killSignal: "SIGKILL" });
+  return run.status === 0 && run.stdout.trim() ? run.stdout.trim() : null;
+}
 /** 範本 A printed by the tool, handed to the commander to paste as is; null when it is not a 狀況 prompt or the view fails. */
 export function statusContext(root, prompt) {
   const match = STATUS_ASK.exec(prompt);
   if (!match) return null;
-  const run = spawnSync(process.execPath, [CONSOLE_SCRIPT, "task", "status", ...(match[1] ? ["--line", match[1]] : []), "--dir", root], { encoding: "utf8", timeout: 4000, killSignal: "SIGKILL" });
-  if (run.status !== 0 || !run.stdout.trim()) return null;
-  return `（中控台自動附上，不是使用者的新指令）她要「狀況」：下面是 task status 剛印好的範本。回覆＝整段原樣貼出（不改寫、不重排、不加編號，也不要再跑一次 task status），最後可加「**補充**」最多 3 行，只寫狀態裡沒有的（測試網址或 port、合併狀態、報告草稿）。\n\n${run.stdout.trim()}`;
+  const view = statusView(root, match[1]);
+  if (!view) return null;
+  return `（中控台自動附上，不是使用者的新指令）她要「狀況」：下面是 task status 剛印好的範本。回覆＝${PASTE_AS_IS}。\n\n${view}`;
 }
 
+/**
+ * Her typed 「離座」／「回座」: the switch is flipped here, before the model reads the message, and the model is told what to say.
+ * Back in a bound commander, the reply is the status view alone; questions filed while she was away wait for 「問我」.
+ */
+export function switchContext(kind, sessionId) {
+  const head = "（中控台自動附上，不是使用者的新指令）";
+  if (kind === "away") {
+    const presence = goAway();
+    return `${head}已記下 Hannah 離座（自 ${sinceLabel(presence.since)}）。回她一行短句確認就好（例如「好，離座中：不問妳、不報狀況，工作照跑」），接著照離座規則繼續手上的工作，沒有就結束這一輪。${NOT_AUTHORIZATION}`;
+  }
+  const was = readPresence();
+  comeBack();
+  const back = `${head}已記下 Hannah 回座${was.away ? `（離座自 ${sinceLabel(was.since)}）` : "（本來就在座）"}。`;
+  const root = boundTask(sessionId);
+  if (!root) return `${back}回她一行短句確認就好。`;
+  const wait = "離座期間登記的題目留在待決：這則不逐題問、不開選單，她說「問我」再照題目卡一次問一題。";
+  const view = statusView(root);
+  if (!view) return `${back}這則回覆只貼狀況：執行 \`node ${quote(CONSOLE_SCRIPT)} task status --dir ${quote(root)}\`，${PASTE_AS_IS}。${wait}`;
+  return `${back}這則回覆只貼下面 task status 剛印好的狀況範本：${PASTE_AS_IS}。${wait}\n\n${view}`;
+}
+
+const say = (context) => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context.join("\n") } }));
+
+// Console prompts (「（中控台…」: keepalive, cache handoff, these reminders) carry nothing; other automated messages (「<…」: task
+// notifications, peers) carry only the away rules. Neither can flip presence, and a typed switch carries nothing else.
 function userPrompt(input) {
   const prompt = String(input.prompt ?? "").trim();
-  if (!prompt || prompt.startsWith("（中控台") || prompt.startsWith("<")) return;
+  if (!prompt || prompt.startsWith("（中控台")) return;
+  const presence = readPresence();
+  if (prompt.startsWith("<")) {
+    if (presence.away) say([awayRules(presence)]);
+    return;
+  }
+  const flip = presenceTrigger(prompt);
+  if (flip) return say([switchContext(flip, input.session_id)]);
   const target = askTarget(input.session_id);
   const open = target?.questions.filter((q) => q.status === "open") ?? [];
-  const presence = readPresence();
   const context = [];
   const status = target && statusContext(target.root, prompt);
   if (status) context.push(status);
-  if (presence.offline) context.push(`（中控台自動提醒）Hannah 目前標記離線（自 ${presence.since ?? "不明"}）。如果這則訊息是她本人送的，先執行 \`node ${quote(CONSOLE_SCRIPT)} hannah online\` 再回她；是 worker 或自動訊息就維持離線。`);
+  if (presence.away) context.push(awayRules(presence));
   if (open.length) context.push(reminderText(target.root, open, unfinishedMenuIds()));
-  if (!context.length) return;
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context.join("\n") } }));
+  if (context.length) say(context);
 }
 
 function proseLines(text) {

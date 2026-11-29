@@ -289,6 +289,16 @@ test("指揮：選單代按送數字鍵、授權允許送 1 拒絕送 Esc、文�
   assert.match(blocked.out, /\[PROJ-203\] 未送達：送出失敗：agent_blocked/);
 });
 
+test("send 不替 Hannah 打離座開關字：別的 session 送「回座」「away」會被擋、什麼都不打", () => {
+  const w = standard();
+  for (const word of ["回座", "away"]) {
+    const refused = w.run(["send", "--terminal", "w1:p6", "--tag", "PROJ-205", "--", word], { SEND_CHECK_TRIES: "1" });
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /^\[PROJ-205\] 未送出：「.+」是 Hannah 本人的離座開關/);
+  }
+  assert.equal(w.sends().length, 0);
+});
+
 test("送訊前對方已閒置超過快取時限：不送，叫總指揮改開新 session 接手並帶上這則訊息", () => {
   const w = standard();
   const cold = w.run(["send", "--terminal", "w1:p6", "--tag", "PROJ-205", "--", "繼續"], { CLAUDE_CACHE_IDLE_MINUTES: "55" });
