@@ -115,6 +115,16 @@ Fork 設定放在 `${WORKTREE_CONSOLE_HOME:-~/.config/worktree-console}/fork-tas
 `board`、`task-todos` 與 Focus 的「工作線」「待辦」分頁讀取同一份已補收結果的正本，顯示 revision、完成進度與 committed 時間線；不從生成 Markdown、報告檔名或修改時間猜測完成。Focus 待辦分頁的「時間線 · N」列出最近 20 筆已提交事件，完成分區預設收合。⍚ 待驗收與 ✶ 未核對分開：核對只清除 ✶，驗收才完成；舊 attempt 的報告保留歷史，不復活已完成項目。unknown／interrupted run 與下一步常駐首屏。
 不在 Orca 或 herdr 時，`board` 與 Focus 直接顯示 task-mode 選取的正本任務，不需要 commander 登記；沒有排隊題目時仍可用 `0` 開面板，預設就是「工作線」分頁。「狀態」不再攔截，照常送進對話。
 Herdr 下 `task-bind` 與 `task-new` 只替換本 pane 的登記；未帶 `--dir` 的 `task`／`task-todos` 只看本 pane 綁定：未綁定明確拒絕，綁的是舊 Markdown 任務時 `task-todos` 讀舊待辦、typed commands 拒絕，一律不借用全域選取。完成分區標題的 ✶ 是區內未核對報告數，board 與 Focus 同一規則。讀取時生成的 board.md／pending-hannah.md／decisions.md 內容未變就不重寫，標頭時間取正本 updatedAt。session 工作狀態與 item 完成狀態分開，已完成但仍 busy 的 session 保留 ✓，不降低待辦進度。
+### 離座與回座
+
+出門前在任何一個 Claude 分頁打「離座」（或 `away`），回來打「回座」（或 `back`）；整則訊息就是這兩個字才算，一個開關管所有任務的總指揮。面板最下面那列也有同一顆按鈕，離座時旁邊寫「離座中（自 HH:MM）」。
+
+- 離座時：所有 session 都不開選單；總指揮不主動貼狀況或回報，要你決定的事登記成題目卡並寫建議，不必等你的建議照做，工作照跑：自動交棒照常開接班對話，續命與快取交棒也照常。
+- 回座時：綁定任務的總指揮第一則只貼狀況（`task status` 範本）；離座期間登記的題目留在待決，你說「問我」才一題一題問。在總指揮面板按「回座」也會替你對總指揮說「回座」。
+- 離座不是授權：推送、部署、合併、改設定仍等你明確點頭。
+- 只有你打的訊息和面板按鈕會切開關：通知、worker 或 peer 訊息、hook 文字都不會；`console.mjs send` 也不替別的 session 送這兩個字。
+- 指令版：`console.mjs hannah away [--no-handoff] [--reason <原因>]｜back｜status`；舊名 `offline`／`online` 照用。要連接班對話都停，另外加 `--no-handoff`（或 `hannah no-handoff on`）。
+
 ### 外觀設定
 
 `config.json` 的 `appearance` 決定 session 分頁與專注帶的外觀：`fork`（本 fork 的外觀，預設）、`refined`、`classic`（上游的兩種外觀，照上游原樣繪製）。沒有 config.json、沒有 `appearance`、或值不認得時用 `fork`，不認得的值提示一次；只設 `theme`、`motion` 或其他欄位不改變外觀。`motion: false` 同時停止 `fork` 與 `refined` 的動畫（`classic` 沒有動畫）；`theme` 對 `fork` 只換配色（`dracula`、`gruvbox`、`light`，`neutral` 系列退回 `dracula`），專注帶與 commander 按鈕共用同一組色碼，所以一起換。綁定任務時的「工作線」「待辦」分頁一律是 fork 外觀。下方〈Appearance〉說明上游的兩種外觀。

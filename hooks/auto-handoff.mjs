@@ -966,12 +966,12 @@ async function stop(input) {
     return tellUser(quotaHeldNotice(quota, note));
   }
   const handoffNote = await runAfterNote(readConfig().afterNote, { note, session, cwd: input.cwd, task: currentScope().task ?? "" }, (afterNote) => updateEvent(session, { afterNote }));
-  const presence = readPresence();
-  if (!p.manual && (presence.offline || presence.noHandoff) && !resumeProtection) {
+  // Away is not a hold: work keeps running while she is away, successors included. Only her explicit no-handoff holds.
+  if (!p.manual && readPresence().noHandoff && !resumeProtection) {
     st.done = true;
     writeJson(stateFile(session), st);
-    updateEvent(session, { status: "held", held: presence.offline ? "offline" : "no-handoff" });
-    return tellUser(`Hannah 離線／要求不交接：交棒說明已寫好 ${handoffNote}，不開接班對話。她回來後再決定。`);
+    updateEvent(session, { status: "held", held: "no-handoff" });
+    return tellUser(`Hannah 要求不交接：交棒說明已寫好 ${handoffNote}，不開接班對話。她回來後再決定。`);
   }
 
   const term = terminalOf();

@@ -147,7 +147,7 @@ node skills/worktree-console/scripts/console.mjs task --dir /path/to/task valida
 | `notes-sync --notes <資料夾>` | 只原子更新筆記資料夾的 panel-status.md，包含同 revision 摘要、待回答全文與對帳差異；內容相同不重寫，拒絕覆寫沒有 GENERATED 首行的手寫檔案。筆記資料夾須在任務正本資料夾外。 |
 
 Fork 每次提交後，項目已完成或取消、或同項目已有較新目前報告時，仍待驗收的舊報告轉為歷史。fork 狀態（有 runs）的 digest reports 段與 ★ 只算目前 attempt 仍待驗收的報告，其餘未核對的併成一行 `+N history`；reduced 狀態的 ★ 維持核心規則。runner 結果補收（durable 或 `submission.json`）接受舊的 `failure`（記成 failed）與自由格式驗收者。
-| `digest` | 與 `task read` 一樣先對帳（取鎖、可能提交待收的 run 結果），旗標 `--dir`、`--section <alerts\|lines\|doing\|review\|blocked\|waiting\|queued\|parked\|runs\|reports\|questions\|authorizations>`（`due` 是 alerts 的舊名）；第一行 `open leaves: N`（非 done／cancelled 的 leaf 數），超過行數預算的群組印剩餘數與 `--section` 指令。reduced 狀態沒有資料的區段不印。第一段 `alerts` 逐列標分類：`[要處理]` 中斷或未確認的 run、`[要核對]` 未確認的交棒 claim、`[可恢復]` 相依都完成的等待／受阻／停泊項、`[到期]`／`[到期·合法等待]` 過了 dueAt／revisitAt（提醒核對，不是關閉理由）、`[離線]` Hannah 離線或不交接。 |
+| `digest` | 與 `task read` 一樣先對帳（取鎖、可能提交待收的 run 結果），旗標 `--dir`、`--section <alerts\|lines\|doing\|review\|blocked\|waiting\|queued\|parked\|runs\|reports\|questions\|authorizations>`（`due` 是 alerts 的舊名）；第一行 `open leaves: N`（非 done／cancelled 的 leaf 數），超過行數預算的群組印剩餘數與 `--section` 指令。reduced 狀態沒有資料的區段不印。第一段 `alerts` 逐列標分類：`[要處理]` 中斷或未確認的 run、`[要核對]` 未確認的交棒 claim、`[可恢復]` 相依都完成的等待／受阻／停泊項、`[到期]`／`[到期·合法等待]` 過了 dueAt／revisitAt（提醒核對，不是關閉理由）、`[離座]` Hannah 離座或不交接。 |
 | `read`／`validate` | 不需 envelope；在鎖內補收本機 durable run 結果、讀取／驗證並重試事件鏡像與生成；read 回同 revision 的 state。 |
 
 `run abort` 不會停止已啟動的 runner，也不檢查是誰在中止。CLI exit code 2 表示「已提交、但某個視圖寫失敗」，不要重送該指令（重送會多出一筆重複紀錄）；用 `read` 重試生成。`run submit` flags 只有在 run 的 executor 是 CLI 預設（local:task-cli）時才可省略 `--executor`。

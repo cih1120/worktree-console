@@ -228,20 +228,23 @@ const withQuestion = (t, args = ["--option", "現在部署", "--option", "先不
   return { task, id: task.state().questions[0].id, f: fixture(t, { taskDir: task.root }) };
 };
 
-test("狀況與繼續只送白名單文字，沿用投遞並在送前重查身分", async (t) => {
+test("狀況、繼續與回座只送白名單文字，沿用投遞並在送前重查身分", async (t) => {
   const f = fixture(t);
   assert.equal((await f.run("say", { say: "status" })).ok, true);
   assert.deepEqual(f.sends.map((send) => send.text), ["狀況"]);
   f.agent.stateStartedAt += 1000;
   assert.equal((await f.run("say", { say: "continue" })).ok, true);
   assert.deepEqual(f.sends.map((send) => send.text), ["狀況", "繼續"]);
-  for (const say of ["隨便寫", "", undefined, "狀況"]) assert.match((await f.run("say", { say })).reason, /用法/);
-  assert.equal(f.sends.length, 2);
+  f.agent.stateStartedAt += 1000;
+  assert.equal((await f.run("say", { say: "back" })).ok, true, "the panel's 回座 press says 回座 to the commander");
+  assert.deepEqual(f.sends.map((send) => send.text), ["狀況", "繼續", "回座"]);
+  for (const say of ["隨便寫", "", undefined, "狀況", "回座"]) assert.match((await f.run("say", { say })).reason, /用法/);
+  assert.equal(f.sends.length, 3);
   const snapshot = f.manager.snapshot;
   f.agent.stateStartedAt += 1000;
   f.manager.snapshot = () => { const result = snapshot(); if (f.snapshots() >= 2) f.terminal.sessionId = "changed"; return result; };
   assert.match((await f.run("say", { say: "status" })).reason, /身分已變更/);
-  assert.equal(f.sends.length, 2);
+  assert.equal(f.sends.length, 3);
 });
 
 test("狀況與繼續遵守總指揮規則：worker、忙碌、上游保溫與交棒都拒絕", async (t) => {

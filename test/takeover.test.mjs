@@ -39,6 +39,13 @@ test("takeover binds, names the tab and prints a receipt with the next generatio
   assert.match(result.stdout, /takeover-receipt: gen=8 pane=w1:p1 session=session-one ok=10\/11 hannah=2 status=incomplete/);
   assert.match(result.stdout, /現況：ok/);
 });
+test("離座時接手收據的第一則只貼接手那段、不貼 task status", (t) => {
+  const f = fixture(t);
+  assert.match(f.run().stdout, /給 Hannah 的第一則（原樣貼，接著貼 task status）/);
+  fs.mkdirSync(f.env.WORKTREE_CONSOLE_HOME, { recursive: true });
+  fs.writeFileSync(path.join(f.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true }));
+  assert.match(f.run().stdout, /給 Hannah 的第一則（她離座中：只貼這段、不貼 task status，她打「回座」時 hook 會附上狀況）/);
+});
 test("rerun in the same session keeps the generation and changes nothing", (t) => {
   const f = fixture(t); success(f.run());
   const receipts = f.receipts(), binding = fs.readFileSync(f.binding, "utf8"), state = f.state();

@@ -92,9 +92,13 @@ function fakeConsole(on: On, world: World) {
     } else if (args[0] === 'unarchive') {
       world.focus = { ...f, sessions: f.sessions.map((s: Card) => (s.tag === args[1] ? { ...s, archived: false } : s)) }
       return { value: { exitCode: 0, stdout: `[${args[1]}] 已取消封存\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    } else if (args[0] === 'hannah') {
+      const away = args[1] === 'away'
+      world.focus = { ...f, presence: { away, since: away ? '2026-11-29T01:00:00.000Z' : null, noHandoff: false } }
+      return { value: { exitCode: 0, stdout: JSON.stringify({ ok: true, ...world.focus.presence }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     } else if (args[0]?.startsWith('commander-') && f.commander) {
       if (f.commander.failCommand) throw new Error('操作結果遺失')
-      world.focus.commander = { ...f.commander, ...(args[0] === 'commander-pin' ? { pin: args[1] === 'on' } : {}), lastAction: { kind: args[0].slice(10), at: 6000000, ok: true, reason: null } }
+      world.focus.commander = { ...f.commander, ...(args[0] === 'commander-pin' ? { pin: args[1] === 'on' } : {}), lastAction: { kind: args[0].slice(10), at: 6000000, ok: true, reason: null, ...(args[0] === 'commander-say' ? { say: args[2] } : {}) } }
       return { value: { exitCode: 0, stdout: JSON.stringify({ ok: true, ...world.focus.commander }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     const stdout = JSON.stringify(world.focus)
@@ -859,6 +863,40 @@ test('總指揮列有狀況與繼續，照推薦只在有建議時出現，三�
   w.focus.commander = commander({ sayBlocked: '這輪結束後可操作', handoffBlocked: '這輪結束後可操作', recommend: { id: 'q-deploy', answer: '現在部署' } })
   await clock.advance(POLL_MS)
   expect(await keys()).toEqual(['commander:recommend'])
+  await ui.unmount()
+})
+
+test('離座／回座：任務面板的鍵列顯示目前狀態，一顆切換全部任務；回座時也對總指揮說「回座」', async ($, on) => {
+  const w = world(focusOf('perm', [], { taskBoard: taskBoard(), commander: commander() }))
+  const clock = await start($, on, w)
+  await openPane($)
+  const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
+  const keyRow = async () => (await ui.find({ key: 'task-keys-1' }))!.text
+  expect(await keyRow()).toBe('d 密集 · l 圖例 · 離座')
+  await ui.press({ key: 'presence' })
+  expect(w.calls.filter(args => args[0] === 'hannah')).toEqual([['hannah', 'away', '--json']])
+  expect(w.calls.some(args => args[0] === 'commander-say')).toBe(false)
+  expect(await keyRow()).toMatch(/^d 密集 · l 圖例 · 離座中（自 \d\d:\d\d） 回座$/)
+  await clock.advance(POLL_MS)
+  expect(await keyRow()).toMatch(/回座$/)
+  await ui.press({ key: 'presence' })
+  expect(w.calls.filter(args => args[0] === 'hannah' || args[0] === 'commander-say')).toEqual([['hannah', 'away', '--json'], ['hannah', 'back', '--json'], ['commander-say', '--text', 'back']])
+  expect(await keyRow()).toBe('d 密集 · l 圖例 · 離座')
+  expect((await ui.find({ key: 'commander-status' }))!.text).toContain('已送出「回座」')
+  await ui.unmount()
+})
+
+test('離座／回座：session 分頁的控制列也有按鈕；總指揮還在這輪時回座只切開關、提示之後按狀況', async ($, on) => {
+  const w = world(focusOf('perm', [], { commander: commander({ sayBlocked: '這輪結束後可操作' }), presence: { away: true, since: '2026-11-29T01:00:00.000Z', noHandoff: false } }))
+  await start($, on, w)
+  await openPane($)
+  const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
+  expect((await ui.find({ key: 'presence' }))!.props.label).toBe('回座')
+  expect((await ui.find({ key: 'panel-controls' }))!.text).toMatch(/離座中（自 \d\d:\d\d）\s*回座/)
+  await ui.press({ key: 'presence' })
+  expect(w.calls.filter(args => args[0] === 'hannah' || args[0] === 'commander-say')).toEqual([['hannah', 'back', '--json']])
+  expect(w.toasts.at(-1)).toContain('之後按「狀況」')
+  expect((await ui.find({ key: 'presence' }))!.props.label).toBe('離座')
   await ui.unmount()
 })
 
@@ -4095,7 +4133,7 @@ test('綁定任務：focus 輪詢失敗或逾時保留看板，標頭、控制�
   const header = await rowText(ui, 'task-header')
   w.failFocus = true
   await clock.advance(POLL_MS)
-  expect((await ui.find({ key: 'task-keys' }))!.text).toMatch(/l 圖例 · 更新失敗/)
+  expect((await ui.find({ key: 'task-keys' }))!.text).toMatch(/l 圖例 · 離座 · 更新失敗/)
   expect(await rowText(ui, 'task-header')).toMatch(/更新失敗$/)
   for (let i = 0; i < 4; i++) await clock.advance(POLL_MS)
   expect(await rowText(ui, 'task-header')).toMatch(/^▐✷ claude-personal▌ +~ 資料 1 分前$/)

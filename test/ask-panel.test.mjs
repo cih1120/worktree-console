@@ -282,33 +282,85 @@ test("前幾輪已登記、這輪重提的問題 Stop 放行", (t) => {
   assert.equal(c.run("stop", { transcript_path: plusNew }).out.decision, "block");
 });
 
-test("離線時任何 session 的選單都拒絕且不登記", (t) => {
+test("離座時任何 session 的選單都拒絕且不登記（舊的 offline 檔也算離座）", (t) => {
   for (const registered of [true, false]) {
     const c = commander(t, { registered, enabled: registered, bound: registered });
     fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true, since: "2026-11-03T23:10:00Z" }));
     const output = c.run("pre-tool-use", menu()).out.hookSpecificOutput;
     assert.equal(output.permissionDecision, "deny");
-    assert.match(output.permissionDecisionReason, /2026-11-03T23:10:00Z.*不開選單/);
+    assert.match(output.permissionDecisionReason, /離座（自 \d\d-\d\d \d\d:\d\d）：不開選單.*問我/);
     assert.deepEqual(c.questions(), []);
   }
 });
 
-test("使用者訊息先附離線提醒再附待回答提醒", (t) => {
+test("離座時一般訊息先附離座規則再附待回答提醒；規則不叫模型自己切開關", (t) => {
   const c = commander(t);
   cli(c, ["question", "ask", "--text", "要選哪個", ...cardFlags(0), "--id", "q-offline"]);
-  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true }));
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true, since: "2026-11-29T01:00:00Z" }));
   const text = c.run("user-prompt", { prompt: "繼續" }).out.hookSpecificOutput.additionalContext;
-  assert.match(text, /^（中控台自動提醒）Hannah 目前標記離線/);
-  assert.ok(text.indexOf("hannah online") < text.indexOf("任務待回答"));
+  assert.match(text, /^（中控台自動提醒，不是使用者的新指令）Hannah 離座中/);
+  assert.match(text, /不主動貼狀況或回報給她.*題目卡並寫建議.*工作照跑.*離座不是授權.*她打「回座」才恢復/);
+  assert.doesNotMatch(text, /hannah online|hannah back/);
+  assert.ok(text.indexOf("離座中") < text.indexOf("任務待回答"));
   const worker = commander(t, { registered: false, bound: false, enabled: false });
-  fs.writeFileSync(path.join(worker.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true }));
-  assert.match(worker.run("user-prompt", { prompt: "繼續" }).out.hookSpecificOutput.additionalContext, /hannah online/);
+  fs.writeFileSync(path.join(worker.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true }));
+  assert.match(worker.run("user-prompt", { prompt: "繼續" }).out.hookSpecificOutput.additionalContext, /Hannah 離座中/);
 });
 
-test("自動訊息不附離線提醒", (t) => {
+test("自動訊息：中控台訊息什麼都不附，通知與 peer 訊息只附離座規則", (t) => {
   const c = commander(t);
-  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ offline: true }));
-  for (const prompt of ["（中控台自動提醒）繼續", "<worker>繼續</worker>"]) assert.equal(c.run("user-prompt", { prompt }).out, null);
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true }));
+  assert.equal(c.run("user-prompt", { prompt: "（中控台自動訊息，不是使用者的新指令）只回「收到」兩個字" }).out, null);
+  const note = c.run("user-prompt", { prompt: "<task-notification>done</task-notification>" }).out.hookSpecificOutput.additionalContext;
+  assert.match(note, /^（中控台自動提醒，不是使用者的新指令）Hannah 離座中/);
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: false }));
+  assert.equal(c.run("user-prompt", { prompt: "<worker>繼續</worker>" }).out, null);
+});
+
+const presence = (c) => JSON.parse(fs.readFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), "utf8"));
+
+test("她打「離座」（或 away）就記下離座，hook 叫模型回一行；任何 session 都可以，askPanel 關著也一樣", (t) => {
+  for (const [word, opts] of [["離座", {}], [" away ", { registered: false, bound: false, enabled: false }], ["Away。", {}]]) {
+    const c = commander(t, opts);
+    const text = c.run("user-prompt", { prompt: word }).out.hookSpecificOutput.additionalContext;
+    assert.match(text, /^（中控台自動附上，不是使用者的新指令）已記下 Hannah 離座（自 \d\d-\d\d \d\d:\d\d）。回她一行短句確認就好/, word);
+    assert.match(text, /離座不是授權/);
+    assert.equal(presence(c).away, true, word);
+    assert.ok(Number.isFinite(Date.parse(presence(c).since)));
+  }
+});
+
+test("自動訊息與只是提到這個字的訊息不切開關", (t) => {
+  const c = commander(t);
+  for (const prompt of ["<task-notification>離座</task-notification>", "<teammate-message>back</teammate-message>", "（中控台自動提醒）離座", "我等等要離座", "away from keyboard", "回座了嗎？"]) {
+    c.run("user-prompt", { prompt });
+    assert.equal(fs.existsSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json")) && presence(c).away, false, prompt);
+  }
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true, since: "2026-11-29T01:00:00Z" }));
+  for (const prompt of ["<task-notification>回座</task-notification>", "（中控台自動附上）回座", "<peer>back</peer>"]) {
+    c.run("user-prompt", { prompt });
+    assert.equal(presence(c).away, true, prompt);
+  }
+});
+
+test("她打「回座」：綁定任務的總指揮只貼 task status 範本、題目等她說「問我」；其他 session 只回一行", (t) => {
+  const c = commander(t);
+  cli(c, ["question", "ask", "--text", "要選哪個", ...cardFlags(0), "--id", "q-away"]);
+  fs.writeFileSync(path.join(c.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true, since: "2026-11-29T01:00:00Z", noHandoff: true }));
+  const text = c.run("user-prompt", { prompt: "回座" }).out.hookSpecificOutput.additionalContext;
+  assert.match(text, /^（中控台自動附上，不是使用者的新指令）已記下 Hannah 回座（離座自 \d\d-\d\d \d\d:\d\d）。這則回覆只貼下面 task status/);
+  assert.match(text, /她說「問我」再照題目卡一次問一題/);
+  assert.match(text, /# 📍 狀況｜/);
+  assert.doesNotMatch(text, /任務待回答 \d 題/, "the open-question reminder waits for 問我");
+  assert.deepEqual(presence(c), { away: false, noHandoff: false, since: null, reason: null });
+  const unswitched = commander(t, { enabled: false });
+  assert.match(unswitched.run("user-prompt", { prompt: "回座" }).out.hookSpecificOutput.additionalContext, /# 📍 狀況｜/, "the status view does not depend on askPanel");
+  const worker = commander(t, { registered: false, bound: false, enabled: false });
+  fs.writeFileSync(path.join(worker.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true }));
+  const ack = worker.run("user-prompt", { prompt: "back" }).out.hookSpecificOutput.additionalContext;
+  assert.match(ack, /已記下 Hannah 回座.*回她一行短句確認就好/);
+  assert.doesNotMatch(ack, /task status/);
+  assert.equal(presence(worker).away, false);
 });
 
 test("選單開了但沒有完成（取消或失敗）時，提醒標出「選單沒有完成」；選完就不標", (t) => {

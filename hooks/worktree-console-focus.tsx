@@ -80,6 +80,7 @@ type Focus = {
   commander?: Commander
   scopeReason?: string
   quota?: string
+  presence?: { away: boolean; since: string | null; noHandoff: boolean }
 }
 
 type Tab = 'task' | 'todo' | 'pending' | 'all' | 'hidden' | 'idle'
@@ -441,7 +442,7 @@ function commanderLine(c: Commander): string {
     if (c.next.state === 'failed') return `! 開下一任失敗：${c.next.reason}`
     return `› 下一任開啟中（${c.next.handoff ? `讀 ${c.next.handoff.split('/').at(-1)}` : '沒有交接文件'}）`
   }
-  if (c.lastAction?.kind === 'say') return `› 已送出「${(c.lastAction as { say?: string }).say === 'continue' ? '繼續' : '狀況'}」 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
+  if (c.lastAction?.kind === 'say') return `› 已送出「${SAID[(c.lastAction as { say?: string }).say ?? ''] ?? '狀況'}」 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
   if (c.lastAction?.kind === 'recommend') return `› 已照推薦回答 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
   if (c.lastAction?.kind === 'accept') return `› 已驗收 ${(c.lastAction as { count?: number }).count ?? 1} 項 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}`
   if (c.lastAction?.kind === 'return') return `› 已退回 ${new Date(c.lastAction.at).toTimeString().slice(0, 5)}，原因請在對話補一句`
@@ -450,6 +451,8 @@ function commanderLine(c: Commander): string {
   if (c.handoffBlocked === '這輪結束後可操作') return c.handoffBlocked
   return c.pingBlocked || (c.pingUntil ? `快取 ${c.pingUntil} 到期` : '快取到期時間不明')
 }
+
+const SAID: Record<string, string> = { status: '狀況', continue: '繼續', back: '回座' }
 
 let todoActionKeys: string[] = []
 async function commanderPress($: EngineInterface, args: string[]) {
@@ -470,6 +473,30 @@ async function commanderPress($: EngineInterface, args: string[]) {
     if (commanderFailure) commanderToastVersion = ''
     $.ui.invalidate('ui.render')
   }
+}
+
+// Hannah's 離座／回座 switch, one for every task. 回座 on a commander's panel also says 「回座」 to it, so it answers with the
+// status view as it does when she types the word; a commander still in its turn is left alone.
+let presenceSending = false
+const presenceLabel = () => focus.presence?.away ? '回座' : '離座'
+const awayNote = () => focus.presence?.away ? `離座中${focus.presence.since ? `（自 ${new Date(focus.presence.since).toTimeString().slice(0, 5)}）` : ''}` : ''
+async function presencePress($: EngineInterface) {
+  if (presenceSending) return
+  presenceSending = true
+  const wasAway = !!focus.presence?.away
+  let recorded = false
+  try {
+    const result = JSON.parse((await run($, ['hannah', wasAway ? 'back' : 'away', '--json'])).stdout)
+    if (result.ok) {
+      focus.presence = { away: result.away, since: result.since, noHandoff: result.noHandoff }
+      recorded = true
+    }
+  } catch {}
+  presenceSending = false
+  $.ui.invalidate('ui.render')
+  if (!recorded) $.ui.toast(`${wasAway ? '回座' : '離座'}沒有記下，再按一次`)
+  else if (wasAway && focus.commander?.sayBlocked) $.ui.toast(`已回座；沒有對總指揮說「回座」（${focus.commander.sayBlocked}），之後按「狀況」`)
+  else if (wasAway && focus.commander) await commanderPress($, ['commander-say', '--text', 'back'])
 }
 
 const elapsed = (at: number | null, now: number) => {
@@ -1281,7 +1308,7 @@ export const register: Register = on => {
     ring = [...TABS.map(x => `tab:${x.id}`), ...rows.flatMap((r, i) => [
       ...(numberOf(tab, i) ? [`num:${r.key}`] : []), `name:${r.key}`,
       ...(!dense && r.key === chosen && i >= top && i < end ? [`show:${r.key}`, ...(r.archived ? [`unarchive:${r.key}`] : [])] : []),
-    ]), ...(dense && chosen ? [`show:${chosen}`, ...(byKey(chosen)?.archived ? [`unarchive:${chosen}`] : [])] : []), ...commanderKeys, 'density', 'legend']
+    ]), ...(dense && chosen ? [`show:${chosen}`, ...(byKey(chosen)?.archived ? [`unarchive:${chosen}`] : [])] : []), ...commanderKeys, 'density', 'legend', 'presence']
     if (tooShort) ring = [...TABS.map(x => `tab:${x.id}`), ...commanderKeys]
     else if (sessionTab) pinMovedSelection()
     const tabLabels = TABS.map(x => `${x.label} ${rowsOf(x.id).length}`)
@@ -1374,6 +1401,8 @@ export const register: Register = on => {
     const controlButtons = [
       <Button key="density" hotkey="d" label={densityLabel} plain onPress={() => toggle('dense')} />,
       <Button key="legend" hotkey="l" label="圖例" plain onPress={() => toggle('legend')} />,
+      ...(awayNote() ? [<Text key="away-note" color={BOARD_THEME.blocked}>{awayNote()}</Text>] : []),
+      <Button key="presence" label={presenceLabel()} plain onPress={() => void presencePress($)} />,
     ]
     const staleNote = staleHint()
     const controls = <Box key="panel-controls" height={1} flexDirection="row" columnGap={2} flexShrink={0}>{controlButtons}{!!staleNote && <Text color={BOARD_THEME.blocked}>{staleNote}</Text>}{!!focus.quota && <Text key="quota" color={BOARD_THEME.blocked} wrap="truncate-end">{focus.quota}</Text>}</Box>
@@ -1670,7 +1699,10 @@ export const register: Register = on => {
           {rowLabel('density', 'd 密集', BOARD_THEME.text3, false, () => toggle('dense'))}
           {quiet('sep1', ' · ')}
           {rowLabel('legend', 'l 圖例', BOARD_THEME.text3, false, () => toggle('legend'))}
-          {!!staleNote && <Text key="stale" color={BOARD_THEME.blocked} wrap="truncate-end">{cut(` · ${staleNote}`, Math.max(0, cols - width('d 密集 · l 圖例')))}</Text>}
+          {quiet('sep2', ' · ')}
+          {!!awayNote() && <Text key="away-note" color={BOARD_THEME.blocked}>{`${awayNote()} `}</Text>}
+          {rowLabel('presence', presenceLabel(), awayNote() ? BOARD_THEME.blocked : BOARD_THEME.text3, false, () => void presencePress($))}
+          {!!staleNote && <Text key="stale" color={BOARD_THEME.blocked} wrap="truncate-end">{cut(` · ${staleNote}`, Math.max(0, cols - width(`d 密集 · l 圖例 · ${awayNote() ? `${awayNote()} ` : ''}${presenceLabel()}`)))}</Text>}
         </Box>
         <Box key="task-keys-2" flexDirection="row" height={1} width={cols}>{second}</Box>
       </Box>
@@ -1967,7 +1999,7 @@ export const register: Register = on => {
             if (timeline.length > TIMELINE_MAX) add(text('task-timeline-older', `較早 ${timeline.length - TIMELINE_MAX} 筆未顯示`, BOARD_THEME.text3))
           }
         }
-        ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...layout.keys.flatMap(key => key === todoSel ? [key, ...todoActionKeys] : [key]), ...commanderKeys, 'density', 'legend']
+        ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...layout.keys.flatMap(key => key === todoSel ? [key, ...todoActionKeys] : [key]), ...commanderKeys, 'density', 'legend', 'presence']
         pinMovedSelection()
         return shell(todoSel)
       }
@@ -2010,7 +2042,7 @@ export const register: Register = on => {
         put(2, () => sectionHeader(label))
         list.forEach((card, i) => cardBlock(card, name, i))
       }
-      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(sessionRow(primaryRow) ? ['pending-later'] : [])] : []), ...cards.flatMap(card => [`name:${card.key}`, ...(card.key === taskSel && byKey(card.key) ? [`show:${card.key}`, ...(byKey(card.key)!.archived ? [`unarchive:${card.key}`] : [])] : [])]), ...commanderKeys, 'density', 'legend']
+      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(sessionRow(primaryRow) ? ['pending-later'] : [])] : []), ...cards.flatMap(card => [`name:${card.key}`, ...(card.key === taskSel && byKey(card.key) ? [`show:${card.key}`, ...(byKey(card.key)!.archived ? [`unarchive:${card.key}`] : [])] : [])]), ...commanderKeys, 'density', 'legend', 'presence']
       pinMovedSelection()
       return shell(taskSel)
     }
