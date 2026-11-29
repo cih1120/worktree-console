@@ -63,3 +63,22 @@ test("各種寫法：continuing／again／只有整點／跨中午", () => {
   const session = { type: "assistant", timestamp: "2026-11-03T05:51:16Z", isApiErrorMessage: true, error: "rate_limit", message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your session limit · resets 3:50pm (Asia/Taipei)" }] } };
   assert.equal(lastLimitStop([session]).resetAt, Date.parse("2026-11-03T07:50:00Z"));
 });
+
+test("重播 v82 11-28、v83 11-29：停下後背景通知叫醒、用寬限額度回了一輪，重置時自動續跑被擋 → 仍算停下，重置後 3 分鐘開下一任", () => {
+  for (const [name, resetAt] of [["commander-v82-1128.jsonl", "2026-11-28T20:00:00Z"], ["commander-v83-1129.jsonl", "2026-11-29T10:00:00Z"]]) {
+    const entries = replay(name);
+    const reset = Date.parse(resetAt);
+    assert.ok(entries.some((entry) => entry.type === "assistant" && entry.message.usage && entry.message.model !== "<synthetic>" && Date.parse(entry.timestamp) < reset), `${name} 有重置前的回話`);
+    assert.equal(lastLimitStop(entries)?.resetAt, reset, name);
+    assert.equal(limitRelayDue(entries, reset + RELAY_GRACE_MS)?.resetAt, reset, name);
+  }
+});
+
+test("重播報工 v100、v102 11-29：停下判斷本來就對（擋住的是面板鎖）；v102 10:23 被子代理回報叫醒後就不再開", () => {
+  const v100 = replay("baogong-v100-1129.jsonl");
+  assert.equal(limitRelayDue(v100, Date.parse("2026-11-28T20:03:00Z"))?.resetAt, Date.parse("2026-11-28T20:00:00Z"));
+  const v102 = replay("baogong-v102-1129.jsonl");
+  const before = v102.filter((entry) => Date.parse(entry.timestamp) < Date.parse("2026-11-29T10:23:00Z"));
+  assert.equal(limitRelayDue(before, Date.parse("2026-11-29T10:03:00Z"))?.resetAt, Date.parse("2026-11-29T10:00:00Z"));
+  assert.equal(lastLimitStop(v102), null, "重置後真的回話了");
+});
