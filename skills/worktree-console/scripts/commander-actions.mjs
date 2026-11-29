@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { checkMutation, normalize, readCommanderScope, scopeStatePath, targetFromTerminal } from "./commander-scope.mjs";
+import { checkMutation, isTakeover, newestTakeover, normalize, readCommanderScope, scopeStatePath, targetFromTerminal } from "./commander-scope.mjs";
 import { consoleHome, isConsole, KEEPALIVE_TEXT, readKeepalive, watcherPrompt } from "./lib.mjs";
 import { KEEPALIVE_AFTER_MS, sessionEntries } from "./keepalive.mjs";
 import { readEntries } from "./log.mjs";
@@ -26,30 +26,43 @@ function save(file, state) {
   finally { try { fs.unlinkSync(temp); } catch {} }
 }
 
+// Older versions created the lock empty and wrote the pid after; one that died in between left a lock nobody reclaimed,
+// refusing every panel action and limit relay. Past this age an empty lock is nobody's.
+const EMPTY_LOCK_STALE_MS = 60 * 1000;
+function heldByNobody(lock) {
+  try {
+    const pid = Number(fs.readFileSync(lock, "utf8"));
+    if (!Number.isInteger(pid) || pid <= 0) return Date.now() - fs.statSync(lock).mtimeMs >= EMPTY_LOCK_STALE_MS;
+    process.kill(pid, 0);
+    return false;
+  } catch (err) { return err.code === "ESRCH"; }
+}
 export function acquireCommanderActionLock(scope) {
   const lock = scopeStatePath(consoleHome(), "commander-actions.json.lock", scope);
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
-    let fd;
+    // Linked into place with the pid already written, so the lock never exists empty.
+    const temp = `${lock}.${process.pid}.tmp`;
     try {
-      fd = fs.openSync(lock, "wx");
-      fs.writeFileSync(fd, String(process.pid));
-      fs.closeSync(fd);
+      fs.writeFileSync(temp, String(process.pid));
+      fs.linkSync(temp, lock);
       return { ok: true, release: () => fs.unlinkSync(lock) };
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      try {
-        const pid = Number(fs.readFileSync(lock, "utf8"));
-        if (!Number.isInteger(pid) || pid <= 0) return { ok: false };
-        process.kill(pid, 0);
-        return { ok: false };
-      } catch (err) {
-        if (err.code !== "ESRCH") return { ok: false };
-        try { fs.unlinkSync(lock); } catch { return { ok: false }; }
-      }
-    }
+      if (!heldByNobody(lock)) return { ok: false };
+      try { fs.unlinkSync(lock); } catch { return { ok: false }; }
+    } finally { try { fs.unlinkSync(temp); } catch {} }
   }
   return { ok: false };
+}
+
+// Only the task's newest takeover may open the next commander on a limit stop: a relayed-away predecessor still has
+// its registry entry and its own panel, and one that also hit the limit must not open a second successor.
+// A task with no takeover yet relays as before; an unreadable record relays nobody.
+function mayRelay(ctx) {
+  let newest;
+  try { newest = newestTakeover(ctx.scope.task); } catch { return false; }
+  return !newest || isTakeover(newest, { sessionId: ctx.sessionId, pane: ctx.target.handle, socket: process.env.HERDR_SOCKET_PATH, scope: process.env.HERDR_SESSION ?? "" });
 }
 
 // The three ids differ in practice when one pane runs several Claude sessions in a row; naming them shows which one is stale.
@@ -200,7 +213,7 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
     let relay = null;
     if (kind === "poll") {
       const stop = limitRelayDue(entriesOf(ctx), now);
-      relay = stop && !current.nextBlocked && relayAllowed(stop, { attempt: state.relay, manual: state.next }, now, nextOutcome) ? stop : null;
+      relay = stop && !current.nextBlocked && mayRelay(ctx) && relayAllowed(stop, { attempt: state.relay, manual: state.next }, now, nextOutcome) ? stop : null;
       if (relay) {
         const tries = state.relay?.resetAt === relay.resetAt ? state.relay.tries + 1 : 1;
         state.relay = { resetAt: relay.resetAt, tries, at: now, log: null };

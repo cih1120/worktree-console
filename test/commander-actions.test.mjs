@@ -468,3 +468,74 @@ test("額度接力：同步失敗隔 5 分鐘重試、最多 3 次；背景失�
   await gpoll(now + 30 * 60_000);
   assert.equal(logs.length, 2, "session 換了，同一次停下不重開");
 });
+
+// Today's shape (v83 11-29): stop, a grace-allowance reply to a background notification, then the reset with the continue blocked.
+function graceStopTranscript(f) {
+  const stopAt = now - 5 * 60 * 60_000;
+  const reset = new Date(now - 10 * 60_000);
+  const clockText = `${reset.getHours() % 12 || 12}:${String(reset.getMinutes()).padStart(2, "0")}${reset.getHours() < 12 ? "am" : "pm"}`;
+  fs.writeFileSync(f.agent.transcript, [
+    { type: "system", subtype: "informational", timestamp: new Date(stopAt).toISOString(), content: `Usage limit reached · set to continue automatically at ${clockText}` },
+    { type: "assistant", timestamp: new Date(stopAt + 30 * 60_000).toISOString(), message: { model: "claude", usage: { output_tokens: 5 } } },
+    { type: "system", subtype: "informational", timestamp: reset.toISOString(), content: "Usage limit reset · Continuing automatically" },
+    { type: "system", subtype: "informational", timestamp: reset.toISOString(), content: "Automatic continue did not run · the continuation was blocked before it reached the model" },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+}
+const takeovers = (f, receipts) => {
+  fs.mkdirSync(path.join(f.task, ".console"), { recursive: true });
+  fs.writeFileSync(path.join(f.task, ".console", "takeovers.json"), JSON.stringify(receipts.map((r) => ({ socket: f.env.HERDR_SOCKET_PATH, scope: "", ...r }))));
+};
+
+test("額度接力：沒寫進 pid 就留下的空鎖檔（報工 11-05 起）過一分鐘就回收，不再永遠「送出中…」", async (t) => {
+  const f = fixture(t);
+  graceStopTranscript(f);
+  const lock = scopeStatePath(f.env.WORKTREE_CONSOLE_HOME, "commander-actions.json.lock", readCommanderScope());
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, "");
+  const opened = [];
+  assert.equal((await f.run("poll", { openNext: () => assert.fail("剛建立的鎖可能正在寫 pid") })).reason, "送出中…");
+  const old = new Date(Date.now() - 2 * 60_000);
+  fs.utimesSync(lock, old, old);
+  const result = await f.run("poll", { openNext: (task, options) => opened.push(options) });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(opened.length, 1);
+  assert.equal(fs.existsSync(lock), false, "用完放掉");
+});
+
+test("額度接力：中途換手後只有最新一代開下一任；被接走的前任、別台 herdr 的同名分頁、讀不懂的接手紀錄都不開", async (t) => {
+  const f = fixture(t);
+  graceStopTranscript(f);
+  takeovers(f, [{ gen: 1, session: "old", pane: "w1:p0" }, { gen: 2, session: "self", pane: "w1:p1" }]);
+  const opened = [];
+  assert.equal((await f.run("poll", { openNext: (task, options) => opened.push(options) })).ok, true);
+  assert.equal(opened.length, 1, "本分頁是最新一代");
+
+  for (const [name, write] of [
+    ["已被 v3 接走", (g) => takeovers(g, [{ gen: 2, session: "self", pane: "w1:p1" }, { gen: 3, session: "next", pane: "w1:p2" }])],
+    ["別台 herdr 上的 w1:p1", (g) => takeovers(g, [{ gen: 2, session: "self", pane: "w1:p1", socket: "/other.sock" }])],
+    ["接手紀錄讀不懂", (g) => { fs.mkdirSync(path.join(g.task, ".console"), { recursive: true }); fs.writeFileSync(path.join(g.task, ".console", "takeovers.json"), "{"); }],
+  ]) {
+    const g = fixture(t);
+    graceStopTranscript(g);
+    write(g);
+    const result = await g.run("poll", { openNext: () => assert.fail(name) });
+    assert.equal(result.ok, true, name);
+    assert.equal(result.next, null, name);
+  }
+});
+
+test("額度接力：兩個任務各自在自己的面板輪詢裡開下一任，接力紀錄分開存", async (t) => {
+  const opened = [];
+  for (const name of ["報工", "claude-personal"]) {
+    const f = fixture(t);
+    graceStopTranscript(f);
+    takeovers(f, [{ gen: 7, session: "self", pane: "w1:p1" }]);
+    const result = await f.run("poll", { openNext: (task) => opened.push({ name, task }) });
+    assert.equal(result.ok, true, `${name}：${result.reason}`);
+    assert.equal(result.next.auto, "limit");
+    const state = JSON.parse(fs.readFileSync(scopeStatePath(f.env.WORKTREE_CONSOLE_HOME, "commander-actions.json", readCommanderScope()), "utf8"));
+    assert.equal(state.relay.tries, 1, name);
+  }
+  assert.equal(opened.length, 2);
+  assert.notEqual(opened[0].task, opened[1].task);
+});
