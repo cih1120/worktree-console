@@ -2190,8 +2190,8 @@ test("中控台交棒：依舊分頁是中控台記成「中控台」，開在�
   }
 });
 
-test("SKILL.md：詳情建議只在〈看板與詳情〉；〈指揮〉的「照建議」展開成完整指令送出、不送原文", () => {
-  const skill = fs.readFileSync(path.join(root, "skills", "worktree-console", "SKILL.md"), "utf8");
+test("ticket-console.md：詳情建議只在〈看板與詳情〉；〈指揮〉的「照建議」展開成完整指令送出、不送原文", () => {
+  const skill = fs.readFileSync(path.join(root, "skills", "worktree-console", "references", "ticket-console.md"), "utf8");
   const section = (heading) => skill.split(/\n## /).find((s) => s.startsWith(heading)) ?? "";
   const board = section("看板與詳情");
   assert.match(board, /詳情建議：/);
@@ -2202,7 +2202,7 @@ test("SKILL.md：詳情建議只在〈看板與詳情〉；〈指揮〉的「照
   assert.match(command, /不把「照建議」原文送進子 session/);
   assert.match(command, /console\.mjs send/);
   assert.match(command, /after-send/);
-  assert.match(section("主動回報"), /中控台不自己補建議/);
+  assert.match(section("回報格式"), /中控台不自己補建議/);
 });
 
 // A console home of its own: this tab registered as the console, with or without the focus band polling.

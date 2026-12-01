@@ -41,7 +41,7 @@ test("中控台 prompt：設定目錄有 prompt.md 時改用它，有〈需求�
 
 test("主說明：啟動時一定要讀 console.mjs prompt 印的檔案", () => {
   const skill = read("skills/worktree-console/SKILL.md");
-  const start = skill.slice(skill.indexOf("## 硬需求與啟動"), skill.indexOf("## 腳本一覽"));
+  const start = skill.slice(skill.indexOf("## 硬需求與啟動"), skill.indexOf("## 主動回報"));
   assert.match(start, /`console\.mjs prompt`/);
   assert.match(start, /每次啟動都要讀，不可略過/);
 });
@@ -52,6 +52,21 @@ test("主說明：綁定任務的總指揮接手時第 5 步不貼看板，第�
   assert.match(step5, /依序原樣貼給使用者/, "未綁任務的中控台照舊貼");
   assert.match(step5, /綁定任務的總指揮接手[^。]*不貼/);
   assert.match(step5, /約 25 行內/);
+});
+
+test("主說明：依中控台種類指到該讀的檔案；說明裡點名的 md 與章節都存在", () => {
+  const dir = "skills/worktree-console";
+  const skill = read(`${dir}/SKILL.md`);
+  const kinds = skill.slice(skill.indexOf("## 你是哪一種中控台"), skill.indexOf("## 硬需求與啟動"));
+  assert.match(kinds, /\| 綁定任務的總指揮 \|[^\n]*references\/commander\.md/);
+  assert.match(kinds, /\| 丟票開工的中控台 \|[^\n]*references\/ticket-console\.md[^\n]*references\/herdr\.md/);
+  assert.match(kinds, /以 commander skill 為準/);
+  const files = fs.readdirSync(path.join(root, dir, "references")).filter((f) => f.endsWith(".md"));
+  for (const text of [skill, ...files.map((f) => read(`${dir}/references/${f}`))]) {
+    for (const [, file, section] of text.matchAll(/`(?:<base>\/)?(?:references\/)?(SKILL\.md|[a-z-]+\.md)`〈([^〉]+)〉/g)) {
+      assert.match(read(file === "SKILL.md" ? `${dir}/${file}` : `${dir}/references/${file}`), new RegExp(`^## ${section}`, "m"), `${file}〈${section}〉`);
+    }
+  }
 });
 
 test("內建 prompt 只有〈中控台〉一段並說明怎麼自訂；範本多一段〈需求訪談〉，出題範例截得出 a、b 與建議", () => {
