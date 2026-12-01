@@ -1117,3 +1117,151 @@ test("the watcher holds worker reports while its own commander pane is busy, in 
   assert.deepEqual(handed.stdout.split("\n").filter((line) => line.startsWith("[收件匣]")), ["[收件匣] [deploy] 第一則", "[收件匣] [deploy] 第二則"]);
   assert.deepEqual(pending(), []);
 });
+
+// A reboot empties TMPDIR: no receipt survives, the handoff docs and task-state.json do.
+function afterReboot(t) {
+  const f = fixture(t);
+  const w = world(f);
+  fs.rmSync(path.join(f.receipts, "spawned"), { recursive: true });
+  const doc = (task, line, name, worktree) => {
+    const dir = path.join(task, "lines", line);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), `# Handoff｜worker\n${worktree ? `Worktree: ${worktree}\n` : ""}Effort: medium\n`);
+  };
+  const lines = (task, ...worktrees) => fs.writeFileSync(path.join(task, "task-state.json"), JSON.stringify({ lines: worktrees.map((worktree, i) => ({ id: `l${i}`, label: `線${i}`, worktree, status: "closed" })) }));
+  const close = (dir) => {
+    const r = w.run(consoleScript, ["close", "--path", dir], { timeout: 30000 });
+    return { status: r.status, text: r.stdout + r.stderr, kept: fs.existsSync(dir), closedPanes: w.calls().filter((a) => a[0] === "pane" && a[1] === "close").map((a) => a[2]) };
+  };
+  const pane = (change) => {
+    const state = JSON.parse(fs.readFileSync(w.stateFile, "utf8"));
+    change(state);
+    fs.writeFileSync(w.stateFile, JSON.stringify(state));
+  };
+  return { f, w, doc, lines, close, pane };
+}
+const refusedClose = (r, reason) => {
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, reason);
+  assert.equal(r.kept, true);
+  assert.deepEqual(r.closedPanes, []);
+};
+
+test("重開機後收據清空，交接文件記著的本任務舊線仍可關（分頁與 worktree）", (t) => {
+  const g = afterReboot(t);
+  g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+  g.doc(g.f.taskA, "code", "handoff-v2.md", null);
+  const r = g.close(g.f.workA);
+  assert.match(r.text, /已關閉：worktree 已移除/);
+  assert.equal(r.status, 0);
+  assert.equal(r.kept, false);
+  assert.deepEqual(r.closedPanes, ["w1:p2"]);
+});
+
+test("重開機後沒有分頁或只剩 shell 分頁的本任務舊線仍可關", (t) => {
+  for (const shell of [false, true]) {
+    const g = afterReboot(t);
+    g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+    g.pane((s) => {
+      s.agents = s.agents.filter((a) => a.pane_id !== "w1:p2");
+      if (!shell) s.panes = s.panes.filter((p) => p.pane_id !== "w1:p2");
+    });
+    const r = g.close(g.f.workA);
+    assert.match(r.text, /已關閉：worktree 已移除/);
+    assert.equal(r.kept, false);
+    assert.deepEqual(r.closedPanes, shell ? ["w1:p2"] : []);
+  }
+});
+
+test("重開機後 task-state 工作線登記的 worktree 仍可關", (t) => {
+  const g = afterReboot(t);
+  g.lines(g.f.taskA, g.f.workA);
+  const r = g.close(g.f.workA);
+  assert.match(r.text, /已關閉：worktree 已移除/);
+  assert.equal(r.kept, false);
+});
+
+test("重開機後：別的任務的、沒有記錄的 worktree 照樣拒絕關閉", (t) => {
+  const foreign = afterReboot(t);
+  foreign.doc(foreign.f.taskB, "code", "handoff-v1.md", foreign.f.workB);
+  refusedClose(foreign.close(foreign.f.workB), /拒絕操作/);
+
+  const unknown = afterReboot(t);
+  refusedClose(unknown.close(unknown.f.workA), /不在本任務內/);
+});
+
+test("重開機後：兩個任務都記錄（含巢狀路徑與別任務的舊文件）就拒絕關閉", (t) => {
+  for (const claim of [
+    (g) => { g.doc(g.f.taskB, "other", "handoff-v1.md", g.f.workA); g.doc(g.f.taskB, "other", "handoff-v2.md", g.f.workB); },
+    (g) => g.lines(g.f.taskB, g.f.workA),
+    (g) => g.doc(g.f.taskB, "other", "handoff-v1.md", `\`${g.f.workA}\`（branch x，draft）`),
+    (g) => g.doc(g.f.taskB, "other", "handoff-v1.md", path.join(g.f.workA, "nested")),
+  ]) {
+    const g = afterReboot(t);
+    g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+    claim(g);
+    refusedClose(g.close(g.f.workA), /其他已登記任務/);
+  }
+});
+
+test("重開機後：任一任務的記錄讀不懂就拒絕關閉", (t) => {
+  for (const owner of ["taskA", "taskB"]) {
+    const g = afterReboot(t);
+    g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+    fs.writeFileSync(path.join(g.f[owner], "task-state.json"), "{");
+    refusedClose(g.close(g.f.workA), /記錄無法確認/);
+  }
+});
+
+test("重開機後：線已換到別的 worktree，舊文件不再算；分頁裡是別任務的 session 也拒絕", (t) => {
+  const moved = afterReboot(t);
+  moved.doc(moved.f.taskA, "code", "handoff-v9.md", moved.f.workA);
+  moved.doc(moved.f.taskA, "code", "handoff-v10.md", path.join(moved.f.root, "elsewhere"));
+  refusedClose(moved.close(moved.f.workA), /不在本任務內/);
+
+  const visitor = afterReboot(t);
+  visitor.doc(visitor.f.taskA, "code", "handoff-v1.md", visitor.f.workA);
+  // The reboot moved task B's registered session into a pane the registry does not know.
+  visitor.pane((s) => { s.agents.find((a) => a.pane_id === "w1:p2").agent_session.value = "other"; });
+  refusedClose(visitor.close(visitor.f.workA), /其他已登記任務/);
+});
+
+test("持久記錄只放行關閉：送文字與開新分頁照樣拒絕，看板也不顯示", (t) => {
+  const g = afterReboot(t);
+  g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+  const sent = g.w.run(consoleScript, ["send", "--terminal", "w1:p2", "--", "不要送出"]);
+  assert.notEqual(sent.status, 0);
+  const opened = g.w.run(consoleScript, ["open", "--path", g.f.workA, "--continue"], { timeout: 30000 });
+  assert.notEqual(opened.status, 0);
+  assert.equal(g.f.scope().visible(target("w1:p2", g.f.workA)), false);
+  assert.equal(g.w.calls().some((a) => ["prompt", "send-text", "create", "start"].includes(a[1])), false);
+});
+
+test("重開機後：別任務寫的不是路徑或只是相似路徑，不擋本任務關線", (t) => {
+  const g = afterReboot(t);
+  g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+  g.doc(g.f.taskB, "other", "handoff-v1.md", "(this session's cwd)");
+  g.doc(g.f.taskB, "near", "handoff-v1.md", `${g.f.workA}-2, branch x`);
+  assert.match(g.close(g.f.workA).text, /已關閉：worktree 已移除/);
+});
+
+test("重開機後：同一路徑後來重建成新 worktree，建立前的文件與已關的線不算", (t) => {
+  const g = afterReboot(t);
+  g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+  const old = new Date(Date.now() - 86_400_000);
+  fs.utimesSync(path.join(g.f.taskA, "lines", "code", "handoff-v1.md"), old, old);
+  fs.writeFileSync(path.join(g.f.taskA, "task-state.json"), JSON.stringify({ lines: [{ id: "l", label: "線", worktree: g.f.workA, status: "closed", closedAt: old.toISOString() }] }));
+  refusedClose(g.close(g.f.workA), /不在本任務內/);
+});
+
+test("重開機後：別任務文件用 ~ 或沒有 Worktree 字樣的行提到、或登記已被同分頁新綁定蓋過，也拒絕", (t) => {
+  for (const line of ["工作目錄：~/workA（branch x）", "Repo: WORK"]) {
+    const g = afterReboot(t);
+    g.f.env.HOME = g.f.root;
+    g.doc(g.f.taskA, "code", "handoff-v1.md", g.f.workA);
+    g.doc(g.f.taskB, "other", "handoff-v1.md", null);
+    fs.appendFileSync(path.join(g.f.taskB, "lines", "other", "handoff-v1.md"), `${line.replace("WORK", g.f.workA)}\n`);
+    g.f.register("rebound", g.f.taskA, "w2:p1", "self", "2026-10-08T00:00:00Z");
+    refusedClose(g.close(g.f.workA), /其他已登記任務/);
+  }
+});

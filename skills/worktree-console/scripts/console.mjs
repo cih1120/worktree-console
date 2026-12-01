@@ -636,7 +636,7 @@ function close() {
   if (again.reasons.length) done(false, `[${label}] 未關閉：分頁已關，但${again.reasons.join("；")}`, again.reasons.join("；"), again.ignored);
   const temp = readDisposable().find((d) => d.kind === "worktree" && d.path === target) ?? null;
   const commits = temp ? commitsSince(temp) : 0;
-  requireMutation({ path: target });
+  requireMutation({ path: target, closing: target });
   const removed = git(main, ["worktree", "remove", target], { timeout: 120_000 });
   if (!removed.ok) done(false, `[${label}] 未關閉：分頁已關，移除 worktree 失敗：${removed.err}`, `移除 worktree 失敗：${removed.err}`);
   try {
