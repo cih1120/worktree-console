@@ -474,7 +474,7 @@ export const herdrTerminals = {
     }
     const self = this.selfHandle();
     for (const p of panesIn(snap, worktreePath).filter((p) => p.pane_id !== self)) {
-      const decision = checkMutation(this, { handle: p.pane_id });
+      const decision = checkMutation(this, { handle: p.pane_id, closing: worktreePath });
       if (!decision.ok) return { ok: false, code: decision.reason };
       const res = runHerdr(["pane", "close", p.pane_id]);
       if (!res.ok) return { ok: false, code: res.error?.code ?? "unknown" };

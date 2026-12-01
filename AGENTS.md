@@ -63,6 +63,7 @@ are English.
 - 輸入：`CLAUDE_HOME/commander-registry/*.json`、`TMPDIR/claude-handoff/{spawned/*.receipt,*.handed-off}`、Herdr pane 的 cwd／存活 agent／session id。測試以 `COMMANDER_REGISTRY_DIR`、`COMMANDER_RECEIPTS_DIR` 覆寫來源；handle 比對須包含 `HERDR_SOCKET_PATH` 與 `HERDR_SESSION`，也可依 console 的 session id 解析任務。
 - `readCommanderScope()` 回傳 `task`、`key`、`reason`、`notice` 與 `visible(target)`／`mutation(target)`；工作線以 `gen` 優先、mtime 次之取最新 receipt，路徑依實體祖先正規化。本任務只包含自己 pane 與最新 worktree 的存活 sessions；其他任務優先排除。
 - 無任務時顯示沿用上游，但已被任務認領的 sessions 禁止操作。登記目錄本身讀不到時 `reason` 非空：看板只顯示原因、不列全機 sessions。單一壞檔逐筆處理：只有 `{task, at}` 的舊格式登記仍認領該任務 receipts、不認領 pane；能指出所屬任務的壞登記／壞 receipt 讓該任務的操作暫停（自己 pane 除外），指不出任務的壞登記讓未認領 sessions 的操作暫停；看板照常顯示並以 `notice` 一行說明。receipt 值 `-` 代表空欄位；`HERDR_SESSION` 未設定時以空字串比對。mutation 被拒回傳 `{ok:false, reason}`。每次送文字、按鍵、建立／關閉 pane、封存、移除 worktree 前，用 `checkMutation()` 重讀來源與 session 身分；不可用先前清單當授權。
+- receipts 在 `TMPDIR`，重開機會清空。只有 `close --path`（`checkMutation` 帶 `closing`：關該 worktree 的分頁與移除它）在 receipts 說不出歸屬時改讀持久記錄（`worktreeRecord`）：本任務資料夾 `lines/<線>/handoff-v<N>.md` 中編號最大且有 `Worktree:` 的那份，或 `task-state.json` 工作線的 `worktree`；文件 mtime／線的 `closedAt` 早於該路徑 `.git` 建立時間的不算（同路徑重建）。其他登記過的任務的 handoff 文件任一版全文（含 `~`、巢狀路徑）或工作線也提到它、分頁的 session 登記在別的任務、任一記錄讀不到，都拒絕。送文字、開新分頁、顯示與 ownership 不讀這些記錄。
 - watcher 以 task path（未綁任務為 `global`）持有鎖；takeover 只動同範圍且程序身分吻合的鎖。任務的 keepalive 與 handoff sessions／notes／events 放在各 home 的 `scopes/<scopeName(key)>/`；global 使用原路徑。快取交棒只接受同範圍 `handing` 紀錄授權的確切 session；Stop hook 仍重查來源、新 pane 與 ownership。保留上游時序、門檻與訊息。
 
 ## Presence (fork)
