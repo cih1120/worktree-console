@@ -278,7 +278,7 @@ function taskFixture(ids = [0, 1, 2]) {
       key: group.id, name: group.title, line: null, detail: "", star: 0, at: null, state: "idle", status: "queued",
     })) }],
     todos: groups, timeline: [], timelineRows: [],
-    buckets: { attention: [], sessions: [], runs: [], lines: groups.map(group => ({ key: group.id, name: group.title, state: "queued", detail: "", at: null, progress: { done: 0, total: 1 } })) },
+    buckets: { attention: [], runs: groups.map(group => ({ key: group.id, name: group.title, state: "queued", detail: "", at: null })) },
   };
 }
 
@@ -464,6 +464,8 @@ for (const [tab, key] of [["task", null], ["todo", "g"]]) {
 
 test("真實終端：卡片是卡片底色、選中卡 SEL 底，使用中分頁粗體，窗外有內容時 ↑／↓ N 落在分頁線右端與下方留白行", { timeout: 90_000 }, async () => {
   const { taskBoard, commander } = demoBoard();
+  // The demo has three runs; more queued ones make the window too short for all of them.
+  taskBoard.buckets.runs.push(...Array.from({ length: 12 }, (_, i) => ({ key: `run:extra${i}`, name: `補跑${i}`, state: "queued", detail: "待啟動", at: null })));
   const terminal = await terminalFixture({ taskBoard, commander, columns: 117, motion: false });
   try {
     await terminal.open();
@@ -475,8 +477,8 @@ test("真實終端：卡片是卡片底色、選中卡 SEL 底，使用中分頁
     });
     const plain = lines => lines.map(line => line.replace(/\x1b\[[0-9;:]*m/g, ""));
     let lines = raw();
-    const first = lines.find((line, i) => plain(lines)[i].includes("task-state M1"));
-    const second = lines.find((line, i) => plain(lines)[i].includes("M2 在途與交接"));
+    const first = lines.find((line, i) => plain(lines)[i].includes("結果提交（D3）"));
+    const second = lines.find((line, i) => plain(lines)[i].includes("整合 smoke（D2）"));
     assert.ok(first && first.includes("48;2;68;71;90"), JSON.stringify(first));
     assert.ok(second && second.includes("48;2;47;50;64") && !second.includes("48;2;68;71;90"), JSON.stringify(second));
     const tab = lines.find((line, i) => plain(lines)[i].includes("│ ⋄ 工作線 ⋄ │"));

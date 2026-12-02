@@ -50,11 +50,12 @@ are English.
 ## Panel v2 (fork)
 
 - 面板卡片無框與空白分隔，一般有問題兩列、無問題一列；選中 SEL＋self 左緣 `▌` 才展開完整詳情。選取與翻頁不投遞，查看問題與既有操作保持明確按鈕。
-- ↑↓ 只換項目，沒有操作模式：選中卡的詳情直接帶「查看問題」與（封存者）「取消封存」，session 分頁與任務面板相同，點擊執行，任務面板仍由 `checkMutation` 把關。Esc／關閉依序先收圖例、再關面板；綁定任務的面板在收圖例那一步回 `{value: undefined}` 拒絕關閉。宿主沒有 pane ←／→ 事件，沿用字母 hotkey。
+- ↑↓ 只換項目，沒有操作模式：session 分頁選中卡的詳情直接帶「查看問題」與（封存者）「取消封存」，點擊執行；任務面板的外派卡沒有動作列，看問題走待決框的 9（session 列先以鍵、再以 session id 對到分頁）。Esc／關閉依序先收圖例、再關面板；綁定任務的面板在收圖例那一步回 `{value: undefined}` 拒絕關閉。宿主沒有 pane ←／→ 事件，沿用字母 hotkey。
 - 可見性依宿主回傳的 bodyRows／offset 與程式列高模型計算，不讀取終端畫格幾何。session 清單（只在沒有綁定任務時出現）共同配置固定詳情、控制列、尾頁 footer 及可見圖例高度，清單禁止 flexShrink；任務頁扣除固定詳情與控制列。只有模型內可見符號能佔動畫名額或列進圖例。測試共用 `inViewport()` 與掛載列高，不宣稱已驗真實終端裁切；測試工具的 Pane 沒有 Client，`Mounted.key()` 無法投遞 Esc。無問題的一列保留最後動態，與 ★／時間共用欄寬，選中詳情保留完整摘要。
 - `console.mjs focus` 失敗或逾時（mod 的 60 秒）時保留畫面並計數；綁定任務不清空，標頭時間、任務按鍵列、控制列與專注帶顯示「更新失敗」，滿一分鐘改「~ 資料 N 分前」（最後成功到最後失敗，用 `$.clock.now()`）；未綁任務維持第 3 次才清空。
 - `d` 切換密集一列清單；底部共用詳情固定高度，長內容可用上段／下段讀完。密度與首次圖例／收合狀態存 plugin `panel-v2`，不寫任務資料夾。完成分區預設收合、可展開，未核對數仍留在標題。
 - 圖例只列目前可見狀態族，靜態列出影格，不消耗第四個動畫名額。底部 `l 圖例` 可點擊，`l` 切換圖例；宿主 hotkey 只接受 0–9／a–z，因此不用 `?`，不能宣稱支援真正 `?` 鍵。
+- 外派卡的「分頁停了」（2026-12-01）：`stoppedAt` 只給 `run.status` 為 running、且能由欄位證明哪個分頁是分身的 run，不比對標題或名稱，也不用 `run.hostIds.pane`（那是開派者的分頁）。對法在 `task-run-worker.mjs`：executor.host 是 herdr 或 claude（dispatch 外派可能與線同名），executor.id 對到最新 receipt 的線，receipt 的任務以 `taskIdentity` 與面板綁定的資料夾相等、receipt.scope 等於 `herdrKey([socket, session, ""])`；分頁號只在同一個 socket 內唯一，所以身分不在或 socket 對不上就不標。晚於 receipt 的已確認 `worker:<線>` 交棒改看 `successorPane`／`successor.id`，晚於 receipt 還沒確認的交棒表示不知道誰是分身；身分對法：任一邊有 session id 就必須兩邊都有且相等，只有兩邊都沒有 session id 時才拿 cwd 比對 receipt 的 worktree。標記還要 `hooks/handoff-background.mjs` 的 `backgroundRunning(agent.transcript)` 等於 0：還有未完成的背景 Agent／Task／Bash，或讀不到 transcript，都不標。停下＝idle、done 或沒開選單的 waiting，起點取分頁 `stateStartedAt` 與 run 開始的較晚者，分頁在 run 開始前就停著的，run 滿 5 分鐘才標（新分身的收據可能還沒寫）；忙、選單、授權、異常、沒有時間都只寫外派中。讀不懂的記錄只讓標記消失，不清空 buckets。已封存的異常 session 不列進待決。畫面：一般模式詳情列開頭「分頁停了 N 分｜…」（一分鐘內「分頁剛停」），密集模式接在名稱後「 · 停了 N 分」（名稱先讓），進度條停在第一格、不維持動畫計時器。
 - board 任一格 `lines/<name>/` 或 `<!-- line=<name> -->` 才明示關聯，未歸線報告另列全部數量。`lineState` 與即時 `sessionState` 分開，工作／等你／授權／異常優先於舊卡點與完成報告；卡點保留摘要，線完成附加 ✓。完成事件以實體 task＋line 身分比較，新到以 session 身分比較。task key 用實體路徑，commander 只信同 socket/session 範圍核實的存活 session id，README 只當標籤。
 
 ## Commander scope (fork)
@@ -99,7 +100,7 @@ are English.
 
 - `question-card.mjs` 是 Hannah 看到「等她的事」的唯一格式（2026-11-28 Fable review 第 1–3 件）：題目卡（範本 B：【要你決定】對象：題目／現況／要選 a. 選項 — 後果／不回答的話）與待決列「<動作>｜<對象>[｜補充]」，動作只有 要選／要回答／要驗收／要看一眼，`rowProblems` 擋壞列。狀況、面板待決、`pending-hannah.md`、選單、`task handoff-doc` 都經這裡印，給她看的不印內部編號（`task status --ids` 給總指揮）。
 - `task question ask` 缺 `--subject`／`--situation`／每個選項的 `--consequence`／`--if-unanswered` 或含內部編號就 `QUESTION_INCOMPLETE`；題目全文不截（沒有 28 格上限，不再寫 `textFull`）。舊題目照印、缺的欄位寫「（沒寫，待總指揮補）」，`task sweep` 列 題目已失效（claim 已結）／題目不完整／題目放太久（3 天，找不到登記事件時不算），附 `question ask --id`／`question withdraw --id --reason`。
-- `pendingForHannah`：要回答＝open 題；要驗收＝reviewer Hannah 的待驗收小項，同一大項或同一份證據（任一 evidence）合成一列、新版取代舊版（2026-11-28「你要我驗收的項目 很多事重複的」）；要看一眼＝等待文字寫著等 Hannah 的 blocked／waiting／queued 小項（停泊不算）。面板另把開著選單或授權提示的分頁放進要看一眼；停著沒開選單的分頁是會話卡（閒置），群組名不是題目。面板標頭寫「待決 · 要回答 N · 要驗收 M · 要看一眼 K」，9 經 focus-show 印全部卡（tag「待決」）。
+- `pendingForHannah`：要回答＝open 題；要驗收＝reviewer Hannah 的待驗收小項，同一大項或同一份證據（任一 evidence）合成一列、新版取代舊版（2026-11-28「你要我驗收的項目 很多事重複的」）；要看一眼＝等待文字寫著等 Hannah 的 blocked／waiting／queued 小項（停泊不算）。面板另把開著選單或授權提示的分頁放進要看一眼，主控台讀不出在做什麼的異常分頁排在其後（靜止紅色 !，不當首要動畫）；閒置、完成、工作中、不明的分頁不列，群組名不是題目。面板標頭寫「待決 · 要回答 N · 要驗收 M · 要看一眼 K」，9 經 focus-show 印全部卡（tag「待決」）。
 - 範本：`task status` 第二行一句總結；`task handoff-doc` 印待 Hannah 題目卡、policy.md 的「不做」與「每次都要她當下點頭」原文、在途外派；`task brief [--since]` 印範本 C（第二行固定「要你：」）；takeover 收據最後印範本 D（`# 🔁 接手｜…｜接手檢查 M 項過 K 項` 與沒過的）；滾動交接附待 Hannah 題目卡。
 - 大項名稱含日期（月-兩位數日、yyyy-mm-dd）、總指揮版號（兩位數以上的 v85，v2、v0.7.0 這類產品版號不算）或 交辦／新要求／出門前 → `GROUP_TITLE_DATED`（`--group`、`--group-title`，`--file` 不檢查）。
 - 測試：`test/task-view.test.mjs`、`test/task-status.test.mjs`、`test/task-commands-records.test.mjs`、`test/task-staleness.test.mjs`、`test/ask-panel.test.mjs`、面板 mod 測試。
@@ -143,7 +144,7 @@ are English.
 - `console.mjs task-ack <lines/工作線/report.md>` 由 readCommanderScope 解析任務，拒絕無任務及越界路徑；最新報告雜湊不同即為未核對，核對後重寫會再次出現。
 - 保留使用者所有檔案；不刪除任務、工作線、報告或其他使用者資料，只清除本次寫入建立的暫存檔。
 - 有任務的 `board` 用 `task-view.mjs`：首屏顯示任務、worker 數（看板一小時以上沒改時註明幾時前改）、前三項待決定，再來是 ★ 未核對數與未歸線報告（可直接 task-ack）。依等你、等待授權、卡住、異常、工作中、閒置、未連、不明、完成／已交接排序；卡點寫明等 Hannah（`Hannah（`、`Hannah 試用／決定…`、`等 Hannah`、`pending-hannah`）才歸等你，只提到她的歸卡住。session 先依 receipt 歸線，再以 worktree 實體路徑備援；console 自己不成卡片，本視窗顯示它所在的列名，否則「總指揮」。時間是距狀態變化。每次只用已載入事實（handle、alive、狀態、報告雜湊；不額外跑 git）刷新 `.console/live-state.json`（正本任務沒有機械事實、不寫），無任務維持上游輸出。
-- 專注側欄在 `focus.taskBoard` 存在時只有「工作線」（t）與「待辦」（g）兩分頁（decisions 10-07：待決／全部／封存／閒置分頁移除），分頁列是牆面樣式：選中分頁以 │ 與 ⋄ 圍住、下緣 ┘ └ 開口，未選分頁保留同寬空格不跳動；熱鍵掛在隱藏按鈕上，標籤不畫 `t:`。開面板預設顯示工作線；卡片只讀、完成分區收合，沿用文字看板順序與共用主題。工作線的待決是 `╭ ⋄ 待決 · N` 框、區段標題是「⋄ 字樣 ╌╌╌」；數字粗、標籤淡（待決 · N、n/m 項、已完成 N 項、時間線 · N、還有 N 項）。項目樹整棵放在最急成員的狀態分區（待回答＞受阻＞待驗收＞進行＞待辦／停泊），子項以累積的 ├─／╰─ 跟在父項下、各自保留狀態符號，群組顯示整棵樹的最急狀態。待辦分頁照 round15-todo-spec §2–§4：摘要列、樹（完成子項收起只留 ✶、超過四項留需要處理的再補到三項並列「還有 N 項」）、「已完成 N 項」與「時間線 · N」（預設展開、最近 20 筆）；不加動畫。`console.mjs focus` 僅在已綁定且任務資料夾可讀時攜帶 JSON-safe `taskBoard`，與 `board` 共用模型建構及 live-state 新鮮度；無任務維持原分頁。動畫可見性與首要身分沿用上方「Theme and status icon (fork)」規則，切走、關閉或停用專注模式時停止。
+- 專注側欄在 `focus.taskBoard` 存在時只有「工作線」（t）與「待辦」（g）兩分頁（decisions 10-07：待決／全部／封存／閒置分頁移除），分頁列是牆面樣式：選中分頁以 │ 與 ⋄ 圍住、下緣 ┘ └ 開口，未選分頁保留同寬空格不跳動；熱鍵掛在隱藏按鈕上，標籤不畫 `t:`。開面板預設顯示工作線；卡片只讀、完成分區收合，沿用文字看板順序與共用主題。工作線只有 `╭ ⋄ 待決 · N` 框與一個「外派」區段（進行中與會話兩區已拿掉，2026-12-01 Hannah「拿掉兩區，外派標停了多久」，圖例只列這兩個分頁畫得出的符號）、區段標題是「⋄ 字樣 ╌╌╌」；數字粗、標籤淡（待決 · N、n/m 項、已完成 N 項、時間線 · N、還有 N 項）。項目樹整棵放在最急成員的狀態分區（待回答＞受阻＞待驗收＞進行＞待辦／停泊），子項以累積的 ├─／╰─ 跟在父項下、各自保留狀態符號，群組顯示整棵樹的最急狀態。待辦分頁照 round15-todo-spec §2–§4：摘要列、樹（完成子項收起只留 ✶、超過四項留需要處理的再補到三項並列「還有 N 項」）、「已完成 N 項」與「時間線 · N」（預設展開、最近 20 筆）；不加動畫。`console.mjs focus` 僅在已綁定且任務資料夾可讀時攜帶 JSON-safe `taskBoard`，與 `board` 共用模型建構及 live-state 新鮮度；無任務維持原分頁。動畫可見性與首要身分沿用上方「Theme and status icon (fork)」規則，切走、關閉或停用專注模式時停止。
 
 ## Status view (fork)
 

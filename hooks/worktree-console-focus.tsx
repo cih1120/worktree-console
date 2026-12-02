@@ -29,10 +29,12 @@ type TaskState = 'waiting' | 'permission' | 'blocked' | 'anomaly' | 'busy' | 'id
 type TaskCard = { key: string; name: string; line: string | null; detail: string; star: number; at: number | null; attemptId?: string; lineState?: string; sessionState?: string; reportPath?: string | null; reportAt?: number | null; sessionId?: string | null; worktree?: string; activityAt?: number | null; state?: TaskState; status?: string; rails?: string; progress?: { done: number; total: number; review?: number } | null }
 // tone is the tree's most urgent unfinished status, decided by the task view.
 type TodoNode = { id: string; title: string; status: string; tone: string; stars: number; progress: { done: number; total: number } | null; at: number | null; blockers: string[]; ambiguous?: boolean; accept?: string[]; merged?: number; children: TodoNode[] }
-type PanelCard = { key: string; name: string; state: string; detail: string; at: number | null; executor?: string | null; progress?: { done: number; total: number } | null }
+// stoppedAt is when a running run's worker tab went quiet; the task view sets it only when it can prove which tab that is.
+type PanelCard = { key: string; name: string; state: string; detail: string; at: number | null; stoppedAt?: number | null }
 // 待決 rows come from question-card.mjs: name is the whole row (「要選｜對象：題目｜建議 …」), card the lines 9 prints.
-type Attention = { key: string; kind: 'permission' | 'waiting' | 'question' | 'accept' | 'glance'; group?: 'answer' | 'accept' | 'glance'; name: string; card?: string[]; sessionId: string | null }
-type Buckets = { attention: Attention[]; lines: PanelCard[]; sessions: PanelCard[]; runs: PanelCard[] }
+// waiting, permission and anomaly rows are sessions: their key is the session's own focus key.
+type Attention = { key: string; kind: 'permission' | 'waiting' | 'question' | 'accept' | 'glance' | 'anomaly'; group?: 'answer' | 'accept' | 'glance'; name: string; card?: string[]; sessionId: string | null }
+type Buckets = { attention: Attention[]; runs: PanelCard[] }
 type TaskBoard = {
   buckets?: Buckets
   timelineRows?: { id: string; time: string; text: string }[]
@@ -335,37 +337,35 @@ const tallerNotice = (missing: number, cols: number) => {
 }
 const TASK_STATUS = { waiting: '等待回應', permission: '等待授權', blocked: '卡住', anomaly: 'session 異常，需手動排程', busy: '工作中', idle: '閒置', offline: '未連', unknown: '不明', review: '待驗收', done: '任務完成' } as const
 const taskStatus = (state: TaskState) => TASK_STATUS[state]
-const panelBuckets = (): Buckets => ({ attention: [], lines: [], sessions: [], runs: [], ...focus.taskBoard?.buckets })
-const taskCards = (): PanelCard[] => { const b = panelBuckets(); return [...b.lines, ...b.sessions, ...b.runs] }
+// An older console may still send lines and sessions; the panel draws only these two lists.
+const panelBuckets = (): Buckets => ({ attention: focus.taskBoard?.buckets?.attention ?? [], runs: focus.taskBoard?.buckets?.runs ?? [] })
+const taskCards = (): PanelCard[] => panelBuckets().runs
+const isStopped = (card: PanelCard) => card.state === 'running' && Number.isFinite(card.stoppedAt)
 const attentionRows = () => panelBuckets().attention
 
-// The demo's status words: a glyph, a six-cell word and a tone token per card state; `bar` tints the progress bar.
+// The demo's status words: a glyph, a six-cell word and a tone token per run state.
 // Tones are palette token names, resolved when drawn, because the palette follows the config theme.
-type Token = 'busy' | 'waiting' | 'blocked' | 'error' | 'text3' | 'self'
-const CARD_STATE: Record<string, { glyph: string; word: string; tone: Token; bar: Token }> = {
-  working: { glyph: '✳', word: '工作中', tone: 'busy', bar: 'busy' },
-  review: { glyph: '⍚', word: '待驗收', tone: 'self', bar: 'text3' },
-  decision: { glyph: '◊', word: '待回答', tone: 'waiting', bar: 'waiting' },
-  authorization: { glyph: '⊛', word: '待授權', tone: 'blocked', bar: 'text3' },
-  idle: { glyph: '-', word: '閒置', tone: 'text3', bar: 'text3' },
-  offline: { glyph: '◌', word: '未連', tone: 'text3', bar: 'text3' },
-  unknown: { glyph: '?', word: '未確認', tone: 'blocked', bar: 'text3' },
-  lost: { glyph: '?', word: '查不到', tone: 'blocked', bar: 'text3' },
-  gone: { glyph: '?', word: '無分頁', tone: 'error', bar: 'error' },
-  anomaly: { glyph: '!', word: '異常', tone: 'error', bar: 'error' },
-  blocked: { glyph: '!', word: '受阻', tone: 'error', bar: 'text3' },
-  running: { glyph: '↠', word: '外派中', tone: 'busy', bar: 'busy' },
-  queued: { glyph: '▷', word: '排隊中', tone: 'text3', bar: 'text3' },
-  interrupted: { glyph: '⊘', word: '中斷', tone: 'error', bar: 'error' },
+type Token = 'busy' | 'blocked' | 'error' | 'text3' | 'self'
+const CARD_STATE: Record<string, { glyph: string; word: string; tone: Token }> = {
+  review: { glyph: '⍚', word: '待驗收', tone: 'self' },
+  unknown: { glyph: '?', word: '未確認', tone: 'blocked' },
+  lost: { glyph: '?', word: '查不到', tone: 'blocked' },
+  gone: { glyph: '?', word: '無分頁', tone: 'error' },
+  running: { glyph: '↠', word: '外派中', tone: 'busy' },
+  queued: { glyph: '▷', word: '排隊中', tone: 'text3' },
+  interrupted: { glyph: '⊘', word: '中斷', tone: 'error' },
 }
+// What the 工作線 and 待辦 tabs can draw; two columns, so the last row has one entry when the count is odd.
 const legendPairs = () => [
-  ['✳', '工作中', BOARD_THEME.busy], ['◊', '待回答', BOARD_THEME.waiting], ['⊛', '待授權', BOARD_THEME.blocked], ['-', '閒置', BOARD_THEME.text3],
-  ['↩', '已回覆', BOARD_THEME.text2], ['?', '未確認', BOARD_THEME.blocked], ['↠', '外派中', BOARD_THEME.busy], ['▷', '排隊中', BOARD_THEME.text3],
-  ['⊘', '中斷', BOARD_THEME.error], ['➞', '進行', BOARD_THEME.busy], ['✓', '完成', BOARD_THEME.text3], ['=', '停泊', BOARD_THEME.text3],
-  ['⍚', '待驗收', BOARD_THEME.self], ['◦', '待辦', BOARD_THEME.text3], ['✶', '未核對', BOARD_THEME.star], ['!', '異常／受阻', BOARD_THEME.error],
+  ['◊', '待回答', BOARD_THEME.waiting], ['⊛', '待授權', BOARD_THEME.blocked], ['?', '未確認', BOARD_THEME.blocked], ['↠', '外派中', BOARD_THEME.busy],
+  ['▷', '排隊中', BOARD_THEME.text3], ['⊘', '中斷', BOARD_THEME.error], ['➞', '進行', BOARD_THEME.busy], ['✓', '完成', BOARD_THEME.text3],
+  ['=', '停泊', BOARD_THEME.text3], ['⍚', '待驗收', BOARD_THEME.self], ['◦', '待辦', BOARD_THEME.text3], ['✶', '未核對', BOARD_THEME.star],
+  ['!', '異常／受阻', BOARD_THEME.error],
 ] as const
 const LEGEND_HELP = ['◊⋄ 交替＝目前要回答', '⊛ 明暗＝待授權', '⋄ 標記＝區段／目前分頁', '2/5 項 已完成／全部待辦', '⠒⠶⣿ 移動＝外派中，進度未定', '12 分＝開始後經過時間', '3 分前＝最後動靜', '前置＝要先完成的項目', '本視窗的操作只影響本任務']
 const BAR = 20
+// A running run's bar slides while its end is unknown; the blank cells after it keep the time column where the todo tab's count column sits.
+const BAR_GAP = 9
 const DETAIL_MAX = 4
 type BarPart = [string, string]
 // Six-cell status word: the ideographic space pads a two-character word the way the demo does.
@@ -375,12 +375,12 @@ const ageText = (at: number | null, now: number, suffix = '') => {
   const minutes = Math.max(0, Math.floor((now - at) / 60000))
   return minutes < 1 ? '剛剛' : minutes < 60 ? `${minutes} 分${suffix}` : minutes < 1440 ? `${Math.floor(minutes / 60)} 小時${suffix}` : `${Math.floor(minutes / 1440)} 天${suffix}`
 }
-// ⣿ filled, ⠶ ⠒ the two edge cells (braille dots stand in for the demo's 75/50/25% dotted mask), · the rest. Like the demo, a queued or unknown bar never fills, and an unknown or interrupted one
-// also tints its dots; `state` is the card's (or, for a todo group, the group's) own.
+// ⣿ filled, ⠶ ⠒ the two edge cells (braille dots stand in for the demo's 75/50/25% dotted mask), · the rest. Like the demo, a queued group's bar never fills;
+// `state` is the todo group's own.
 function barParts(done: number, total: number, tone: string, state = ''): BarPart[] {
   const fill = total ? Math.round(done / total * BAR) : 0
-  const filled = done > 0 && state !== 'queued' && state !== 'unknown'
-  const dot = state === 'unknown' ? BOARD_THEME.blocked : state === 'interrupted' ? BOARD_THEME.error : BOARD_THEME.text3
+  const filled = done > 0 && state !== 'queued'
+  const dot = BOARD_THEME.text3
   const cells: BarPart[] = Array.from({ length: BAR }, (_, i) => {
     const edge = i - fill
     if (filled && i < fill) return ['⣿', tone]
@@ -510,7 +510,7 @@ function syncAnimation($: EngineInterface, consume = false) {
   animatedKeys = visible
   const writing = commanderVisible && focus.commander?.handoff?.state === 'writing'
   permissionVisible = visible.some(key => byKey(key)?.status === '等待授權' || attentionRows().some(row => row.kind === 'permission' && row.key === key))
-  runningVisible = visible.some(key => panelBuckets().runs.some(run => run.state === 'running' && run.key === key))
+  runningVisible = visible.some(key => panelBuckets().runs.some(run => run.state === 'running' && !isStopped(run) && run.key === key))
   eventKey = visible.find(key => {
     const event = events.get(key)
     return event && event.tick < (event.kind === 'arrival' ? 12 : 4)
@@ -561,7 +561,8 @@ const queueOf = () => (focus.queue ?? []).flatMap(q => (byKey(q.key) ? [{ ...byK
 const primaryKey = () => {
   const current = byKey(focus.current)
   if (current && ['等待回應', '等待授權'].includes(current.status)) return current.key
-  const currentRow = attentionRows().find(row => row.key === focus.current)
+  // An anomaly row is a still mark, never the question that animates.
+  const currentRow = attentionRows().find(row => row.key === focus.current && row.kind !== 'anomaly')
   if (currentRow) return currentRow.key
   for (const item of focus.queue ?? []) if (['等待回應', '等待授權'].includes(byKey(item.key)?.status ?? '')) return item.key
   const rows = attentionRows()
@@ -1011,12 +1012,8 @@ export const register: Register = on => {
     const dir =
       e.origin.kind !== 'person' || to < 0 ? 0 : from === null ? (to === 0 ? 1 : to === n - 1 ? -1 : 0) : to === (from + 1) % n ? 1 : to === (from - 1 + n) % n ? -1 : 0
     const i = rows.findIndex(r => r.key === chosen)
-    // On the 工作線 list the selected card's 查看／取消封存 stops belong to the card, not to the controls below it:
-    // ↑↓ pass over them, and only past the last card do they go on to the commander buttons.
-    const cardAction = tab === 'task' && /^(show|unarchive):/.test(e.element ?? '')
-    const inList = !!m || cardAction
-    // Focus still on the selected card (its name or its actions), wherever the ring would send it next.
-    const onCard = tab === 'task' && dir !== 0 && (heldKey() === `name:${chosen}` || /^(show|unarchive):/.test(heldKey() ?? ''))
+    // Focus still on the selected card, wherever the ring would send it next.
+    const onCard = tab === 'task' && dir !== 0 && heldKey() === `name:${chosen}`
     // A selected card taller than the window is read row by row before ↑↓ leave it, and the last card also reads
     // what trails it, before any move on to the commander buttons.
     const span = onCard && taskWindow?.span ? taskWindow.span : null
@@ -1029,15 +1026,8 @@ export const register: Register = on => {
       if (!res.deny) held = ring.indexOf(stay)
       return res
     }
-    if (cardAction && focus.commander && dir === 1 && i === rows.length - 1) {
-      // Read through: the card's own actions are not the way out of the list.
-      const onward = ring.slice(to).find(item => !/^(show|unarchive):/.test(item))
-      const res = await next({ ...e, element: onward })
-      if (!res.deny) held = onward ? ring.indexOf(onward) : null
-      return res
-    }
     const repinning = !!m && e.origin.kind !== 'person' && repin && i >= 0
-    const target = repinning ? rows[i] : dir !== 0 && i >= 0 && !(focus.commander && !inList) && !/^(commander:|density$|legend$)/.test(heldKey() ?? '') ? rows[Math.max(0, Math.min(rows.length - 1, i + dir))] : rows.find(r => r.key === m?.[2])
+    const target = repinning ? rows[i] : dir !== 0 && i >= 0 && !(focus.commander && !m) && !/^(commander:|density$|legend$)/.test(heldKey() ?? '') ? rows[Math.max(0, Math.min(rows.length - 1, i + dir))] : rows.find(r => r.key === m?.[2])
     if (!target) {
       const res = await next(e)
       if (!res.deny) held = to < 0 ? null : to
@@ -1046,7 +1036,7 @@ export const register: Register = on => {
     if (tab === 'task') taskSel = target.key
     else sel = target.key
     follow = true
-    // The selected card's actions sit right after its name, so a move shifts the ring under the index the engine keeps.
+    // On the session tabs the selected card's actions sit right after its name, so a move shifts the ring under the index the engine keeps.
     if (forkView() && !dense && target.key !== chosen) startRepin()
     $.ui.invalidate('ui.render')
     const want = `name:${target.key}`
@@ -1574,7 +1564,6 @@ export const register: Register = on => {
       ]
       const segments = (key: string, parts: BarPart[]) => parts.map(([value, color], i) => <Text key={`${key}:${i}`} color={color}>{value}</Text>)
       const cards = taskCards()
-      const selected = tab === 'task' ? cards.find(card => card.key === taskSel) : undefined
       // Header, blank, tabs and their rule, blank above; below the window the ↓ row, the strip and the two key rows.
       const room = Math.max(0, bodyRows - 5 - (1 + stripRows + 2))
       type Block = { rows: number; draw: () => unknown; select?: string; buttons?: { key: string; press: () => void }[]; seen?: () => void; extent?: number; counted?: boolean }
@@ -1593,9 +1582,8 @@ export const register: Register = on => {
       const now = model.now
       const stateSegment = (state: string) => {
         const segment = CARD_STATE[state] ?? CARD_STATE.unknown!
-        return { ...segment, tone: BOARD_THEME[segment.tone], bar: BOARD_THEME[segment.bar] }
+        return { ...segment, tone: BOARD_THEME[segment.tone] }
       }
-      const counts = (done: number, total: number) => <Box key="count" flexDirection="row" flexShrink={0}>{count('n', `${done}/${total}`)}{quiet('unit', ' 項')}</Box>
       const sectionHeader = (label: string) => <Box key={`task-label:${label}`} flexDirection="column" height={2} width={cols} flexShrink={0}>
         <Box key="gap" height={1} flexShrink={0} />
         <Box key="label" flexDirection="row" height={1} width={cols}>
@@ -1604,73 +1592,61 @@ export const register: Register = on => {
           <Text color={BOARD_THEME.button}>{'╌'.repeat(Math.max(0, cols - width(label) - 4))}</Text>
         </Box>
       </Box>
-      const cardBlock = (card: PanelCard, section: string, index: number) => {
+      const cardBlock = (card: PanelCard, index: number) => {
         const info = stateSegment(card.state)
         const chosen = taskSel === card.key
         const icon = iconFor(info.word as IconStatus, card.key, { glyph: info.glyph, color: info.tone, labelColor: info.tone })
         const wide = cols >= 60
-        const hasBar = card.state === 'running' || (!!card.progress && card.progress.total > 0)
-        const parts = !hasBar ? [] : card.state === 'running' ? slideParts(!forkMotion() ? 0 : animationTick) : barParts(card.progress!.done, card.progress!.total, info.bar, card.state)
-        const countText = card.progress && card.progress.total > 0 && card.state !== 'running' ? `${card.progress.done}/${card.progress.total} 項` : ''
+        const running = card.state === 'running'
+        // A run whose worker tab went quiet still reads 外派中; how long it has been quiet stands beside that, and its bar stands still.
+        const stopped = isStopped(card)
+        const quietFor = stopped ? ageText(card.stoppedAt!, now) : ''
+        const parts = running ? slideParts(!forkMotion() || stopped ? 0 : animationTick) : []
         const time = ageText(card.at, now)
         const timeSlot = Math.max(5, width(time))
-        const countSlot = Math.max(6, width(countText))
-        const tailBar = wide && hasBar ? BAR + 1 + countSlot + 2 : 0
-        const tailWidth = tailBar + timeSlot
-        const label = card.executor ? `${card.name} · ${card.executor}` : card.name
+        const tailWidth = (wide && running ? BAR + BAR_GAP : 0) + timeSlot
         const lead = dense ? 0 : 1
+        // The dense row has no detail line, so the stop time follows the name and the name gives way first.
+        const suffix = stopped && dense ? ` · ${quietFor === '剛剛' ? '剛停' : `停了 ${quietFor}`}` : ''
         const nameRoom = Math.max(1, cols - (lead + 9) - 1 - tailWidth - lead)
-        const name = cut(label, nameRoom)
-        const spacer = Math.max(1, cols - (lead + 9) - width(name) - tailWidth - lead)
-        const barRow = !wide && hasBar
+        const name = cut(card.name, Math.max(1, nameRoom - width(suffix)))
+        const spacer = Math.max(1, cols - (lead + 9) - width(name) - width(suffix) - tailWidth - lead)
+        const barRow = !wide && running
         const wordText = wordCell(info.word)
-        const flat = card.detail.replace(/[\r\n\t]/g, ' ')
+        const flat = [stopped ? (quietFor === '剛剛' ? '分頁剛停' : `分頁停了 ${quietFor}`) : '', card.detail].filter(Boolean).join('｜').replace(/[\r\n\t]/g, ' ')
         // The chosen card reads its whole next step (up to DETAIL_MAX rows); the others keep one clipped row.
         const wrapped = chosen && !dense ? wrapCells(flat, cols - 4) : []
-        // Never taller than the window keeps room for: the name row, a narrow bar row and the session action row stay visible.
-        const most = Math.max(1, Math.min(DETAIL_MAX, room - 1 - (barRow ? 1 : 0) - (chosen && byKey(card.key) ? 1 : 0)))
+        // Never taller than the window keeps room for: the name row and a narrow bar row stay visible.
+        const most = Math.max(1, Math.min(DETAIL_MAX, room - 1 - (barRow ? 1 : 0)))
         const details = wrapped.length > 1 ? [...wrapped.slice(0, most - 1), wrapped.length > most ? cut(wrapped.slice(most - 1).join(''), cols - 4) : wrapped[most - 1]].filter((row): row is string => row !== undefined) : [cut(flat, cols - 4)]
         const rows = dense ? 1 + (barRow ? 1 : 0) : 1 + details.length + (barRow ? 1 : 0)
-        const session = chosen ? byKey(card.key) : undefined
-        return put(rows + (session ? 1 : 0), () => <Box key={`task-card:${section}:${index}`} flexDirection="column" flexShrink={0} backgroundColor={lit(chosen) ? BOARD_THEME.SEL : BOARD_THEME.card}>
-          <Box key={`task-row:${section}:${index}`} flexDirection="row" height={1} width={cols}>
+        return put(rows, () => <Box key={`task-card:runs:${index}`} flexDirection="column" flexShrink={0} backgroundColor={lit(chosen) ? BOARD_THEME.SEL : BOARD_THEME.card}>
+          <Box key={`task-row:runs:${index}`} flexDirection="row" height={1} width={cols}>
             {!!lead && <Text> </Text>}
             <Text color={icon.color}>{`${icon.glyph} `}</Text>
             <Text color={info.tone}>{`${wordText} `}</Text>
             {rowLabel(`name:${card.key}`, name, BOARD_THEME.text1, chosen, pickTaskCard(card.key))}
+            {!!suffix && quiet('stopped', suffix)}
             <Text>{' '.repeat(spacer)}</Text>
-            {wide && hasBar && segments('bar', parts)}
-            {wide && hasBar && <Text>{' '}</Text>}
-            {wide && hasBar && (countText ? <Box key="count-slot" width={countSlot} flexDirection="row" flexShrink={0}>{count('n', `${card.progress!.done}/${card.progress!.total}`)}{quiet('unit', ' 項')}</Box> : <Text>{' '.repeat(countSlot)}</Text>)}
-            {wide && hasBar && <Text>{'  '}</Text>}
+            {wide && running && segments('bar', parts)}
+            {wide && running && <Text>{' '.repeat(BAR_GAP)}</Text>}
             {quiet('time', ' '.repeat(timeSlot - width(time)) + time)}
             {!!lead && <Text> </Text>}
           </Box>
-          {!dense && details.map((detail, i) => <Box key={i ? `task-detail:${section}:${index}:${i}` : `task-detail:${section}:${index}`} flexDirection="row" height={1} width={cols}>
+          {!dense && details.map((detail, i) => <Box key={i ? `task-detail:runs:${index}:${i}` : `task-detail:runs:${index}`} flexDirection="row" height={1} width={cols}>
             <Text>{'   '}</Text>
             <Text color={BOARD_THEME.text2} wrap="truncate-end">{detail}</Text>
             <Text>{' '.repeat(Math.max(0, cols - 3 - width(detail)))}</Text>
           </Box>)}
-          {barRow && <Box key={`task-bar:${section}:${index}`} flexDirection="row" height={1} width={cols}>
+          {barRow && <Box key={`task-bar:runs:${index}`} flexDirection="row" height={1} width={cols}>
             <Text>{' '.repeat(lead + 2)}</Text>
             {segments('bar', parts)}
-            {countText && <Text> </Text>}
-            {countText && count('n', `${card.progress!.done}/${card.progress!.total}`)}
-            {countText && quiet('unit', ' 項')}
-            <Text>{' '.repeat(Math.max(0, cols - (lead + 2 + BAR) - (countText ? 1 + width(countText) : 0)))}</Text>
-          </Box>}
-          {session && <Box key={`task-actions:${section}:${index}`} flexDirection="row" height={1} width={cols} columnGap={2}>
-            <Text>{' '.repeat(lead + 2)}</Text>
-            <Button key={`show:${session.key}`} label="查看問題" plain onPress={() => void printCard($, session)} />
-            {session.archived && <Button key={`unarchive:${session.key}`} label="取消封存" plain onPress={() => void unarchiveCard($, session)} />}
+            <Text>{' '.repeat(Math.max(0, cols - (lead + 2 + BAR)))}</Text>
           </Box>}
         </Box>, {
           select: card.key,
           counted: true,
-          buttons: [
-            { key: `name:${card.key}`, press: pickTaskCard(card.key) },
-            ...(session ? [{ key: `show:${session.key}`, press: () => void printCard($, session) }, ...(session.archived ? [{ key: `unarchive:${session.key}`, press: () => void unarchiveCard($, session) }] : [])] : []),
-          ],
+          buttons: [{ key: `name:${card.key}`, press: pickTaskCard(card.key) }],
           seen: () => {
             visibleTasks.push(card)
             remember(info.glyph, info.word)
@@ -1679,10 +1655,12 @@ export const register: Register = on => {
       }
       const pickTaskCard = (key: string) => () => { taskSel = key; $.ui.invalidate('ui.render') }
       const primaryRow = buckets.attention[0]
-      const sessionRow = (row?: Attention) => !!row && (row.kind === 'waiting' || row.kind === 'permission')
+      // These rows stand for a session's tab: a menu, a permission prompt, or a pane the console cannot read.
+      const sessionRow = (row?: Attention) => !!row && (row.kind === 'waiting' || row.kind === 'permission' || row.kind === 'anomaly')
       const pressShow = () => {
         if (!primaryRow) return
-        const match = sessionRow(primaryRow) && primaryRow.sessionId ? sessions().find(s => s.sessionId === primaryRow.sessionId) : undefined
+        // The console keys these rows with the session's own focus key; the session id covers a key that moved on.
+        const match = sessionRow(primaryRow) ? sessions().find(s => s.key === primaryRow.key) ?? (primaryRow.sessionId ? sessions().find(s => s.sessionId === primaryRow.sessionId) : undefined) : undefined
         if (match) void printCard($, match)
         else if (sessionRow(primaryRow)) $.ui.toast(`找不到「${primaryRow.name}」的 session，沒有動作`)
         else void showPending($, buckets.attention)
@@ -1717,7 +1695,7 @@ export const register: Register = on => {
         const column = Math.floor(cols / 2) + 1
         const pairs = legendPairs()
         const grid = wideGrid
-          ? Array.from({ length: pairs.length / 2 }, (_, i) => [pairs[i * 2]!, pairs[i * 2 + 1]!] as const)
+          ? Array.from({ length: Math.ceil(pairs.length / 2) }, (_, i) => [pairs[i * 2]!, pairs[i * 2 + 1]] as const)
           : pairs.map(pair => [pair] as const)
         return <Box flexDirection="column" backgroundColor={BOARD_THEME.S0} height={dock ? bodyRows : undefined}>
           <Box key="legend-back" height={1} flexShrink={0}><Button key="legend" label="l／Esc 返回" plain dimColor onPress={() => toggle('legend')} /></Box>
@@ -1747,7 +1725,8 @@ export const register: Register = on => {
         const from = top
         const to = windowEnd(heights, top, avail)
         for (const block of blocks.slice(from, to)) block.seen?.()
-        for (const row of buckets.attention) visibleTasks.push({ key: row.key } as PanelCard)
+        // An anomaly row is a still mark: it takes no animation slot, so it is not among the keys the clock watches.
+        for (const row of buckets.attention) if (row.kind !== 'anomaly') visibleTasks.push({ key: row.key } as PanelCard)
         taskWindow = { heights, avail, span, target }
         if (follow) userScrolled = false
         follow = false
@@ -2021,7 +2000,9 @@ export const register: Register = on => {
           {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - width(`╭ ⋄ 待決 · ${pendingTitle} `) - 1))}╮`)}
         </Box>
         {buckets.attention.map((row, i) => {
-          const icon = row.kind === 'accept' ? { glyph: CARD_STATE.review!.glyph, color: BOARD_THEME.self } : iconFor(row.kind === 'permission' ? '等待授權' : '等待回應', row.key)
+          const icon = row.kind === 'accept' ? { glyph: CARD_STATE.review!.glyph, color: BOARD_THEME.self }
+            : row.kind === 'anomaly' ? statusIcon('session 異常，需手動排程', 0, { animated: false })
+            : iconFor(row.kind === 'permission' ? '等待授權' : '等待回應', row.key)
           return <Box key={`task-pending-row:${i}`} flexDirection="row" height={1} width={cols} flexShrink={0}>
             {quiet('edge', '│')}
             <Text color={icon.color}>{`${icon.glyph} `}</Text>
@@ -2036,13 +2017,10 @@ export const register: Register = on => {
           {sessionRow(primaryRow) && <Button key="pending-later" label="先放後面 8" plain onPress={pressLater} />}
           {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - 2 - width('看問題 9') - (sessionRow(primaryRow) ? width('  ·  先放後面 8') : 0) - 2))}╯`)}
         </Box>
-      </Box>, { seen: () => { remember('⊛', '待授權'); remember('◊', '待回答'); if (buckets.attention.some(row => row.kind === 'accept')) remember('⍚', '待驗收') } })
-      const sectionsList: [string, PanelCard[], string][] = [['進行中', buckets.lines, 'lines'], ['會話', buckets.sessions, 'sessions'], ['外派', buckets.runs, 'runs']]
-      for (const [label, list, name] of sectionsList) {
-        put(2, () => sectionHeader(label))
-        list.forEach((card, i) => cardBlock(card, name, i))
-      }
-      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(sessionRow(primaryRow) ? ['pending-later'] : [])] : []), ...cards.flatMap(card => [`name:${card.key}`, ...(card.key === taskSel && byKey(card.key) ? [`show:${card.key}`, ...(byKey(card.key)!.archived ? [`unarchive:${card.key}`] : [])] : [])]), ...commanderKeys, 'density', 'legend', 'presence']
+      </Box>, { seen: () => { remember('⊛', '待授權'); remember('◊', '待回答'); if (buckets.attention.some(row => row.kind === 'accept')) remember('⍚', '待驗收'); if (buckets.attention.some(row => row.kind === 'anomaly')) remember('!', '異常') } })
+      put(2, () => sectionHeader('外派'))
+      buckets.runs.forEach(cardBlock)
+      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(sessionRow(primaryRow) ? ['pending-later'] : [])] : []), ...cards.map(card => `name:${card.key}`), ...commanderKeys, 'density', 'legend', 'presence']
       pinMovedSelection()
       return shell(taskSel)
     }
