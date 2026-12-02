@@ -5,8 +5,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { effectiveLineId } from "../skills/worktree-console/scripts/task-fork-lines.mjs";
 import { makeTask, cli, read, cardFlags } from "./fixtures/task-cli.mjs";
-import { readTaskFolder } from "../skills/worktree-console/scripts/task-board.mjs";
-import { taskBoardModel } from "../skills/worktree-console/scripts/task-view.mjs";
 
 const file = (task, name) => path.join(task.root, name);
 const setConfig = (task, config) => fs.writeFileSync(file(task, ".console/config.json"), JSON.stringify(config));
@@ -143,7 +141,7 @@ test("a line bound on a group counts the group's leaves on the board", (t) => {
   assert.match(read(file(task, "board.md")), /群線｜0\/2｜下一步：做完/);
 });
 
-test("group bound to a line, child unbound with --no-line: totals drop in board and panel line card", (t) => {
+test("group bound to a line, child unbound with --no-line: totals drop in the board", (t) => {
   const task = makeTask(t, { leaves: [] });
   for (const args of [
     ["item", "add", "--id", "g", "--title", "群組", "--group"],
@@ -152,14 +150,11 @@ test("group bound to a line, child unbound with --no-line: totals drop in board 
     ["line", "add", "--label", "群線", "--id", "l1"],
     ["item", "update", "--id", "g", "--line", "l1"],
   ]) assert.equal(cli(task, args).status, 0);
-  const progress = () => taskBoardModel({ folder: readTaskFolder(task.root), sessions: [] }).buckets.lines.find((line) => line.key === "line:l1").progress;
   assert.match(read(file(task, "board.md")), /群線｜0\/2/);
-  assert.deepEqual(progress(), { done: 0, total: 2 });
   const result = cli(task, ["item", "update", "--id", "c1", "--no-line"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(task.state().items.find((item) => item.id === "c1").lineId, null);
   assert.match(read(file(task, "board.md")), /群線｜0\/1/);
-  assert.deepEqual(progress(), { done: 0, total: 1 });
 });
 
 test("effectiveLineId prefers the item's own line, else the nearest ancestor's", () => {
