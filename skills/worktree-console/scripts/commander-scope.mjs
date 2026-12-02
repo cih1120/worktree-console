@@ -164,7 +164,7 @@ export function noteFolderCandidates(env = process.env) {
   return [...folders];
 }
 
-export function readCommanderScope({ env = process.env, selfHandle = env.HERDR_PANE_ID || env.ORCA_TERMINAL_HANDLE, sessionId = env.CLAUDE_CODE_SESSION_ID, socketPath = env.HERDR_SOCKET_PATH, socketSession = env.HERDR_SESSION ?? "" } = {}) {
+export function readCommanderScope({ env = process.env, selfHandle = env.HERDR_PANE_ID || env.ORCA_TERMINAL_HANDLE, sessionId = env.CLAUDE_CODE_SESSION_ID, socketPath = env.HERDR_SOCKET_PATH, socketSession = env.HERDR_SESSION ?? "", ownPane = true } = {}) {
   const { registry, receipts } = scopePaths(env);
   let entries = [];
   // Before one pane's newest binding hides the tasks it named earlier.
@@ -260,12 +260,20 @@ export function readCommanderScope({ env = process.env, selfHandle = env.HERDR_P
     } catch (e) { return refused(`worktree 的記錄無法確認（${e.message}）`); }
     return recorded ? { ok: true } : null;
   }
+  // The owners of the pane an unregistered session is standing in, or null: own live pane, matching session id, no unreadable records.
+  function ownPaneOwners(target, claimed = owners(target)) {
+    if (!ownPane || task || doubt.size || !selfHandle || target.handle !== selfHandle || !(target.alive ?? !!target.agent)) return null;
+    if (!sessionId || sessionId !== target.sessionId) return null;
+    return claimed;
+  }
   function mutation(target, { closing = null } = {}) {
     if (reason) return refused(reason);
     const cwd = target.cwd || target.worktreePath || target.path;
     if (cwd && !normalize(cwd)) return refused("目標工作目錄無法確認");
     const claimed = owners(target);
-    if ([...claimed].some((t) => t !== self)) return refused("這個 session 屬於其他已登記任務");
+    // A lone owning task may be worked on from its own pane even when this session is not registered yet.
+    const sole = ownPaneOwners(target, claimed)?.size === 1 ? true : null;
+    if (sole === null && [...claimed].some((t) => t !== self)) return refused("這個 session 屬於其他已登記任務");
     const own = target.handle === selfHandle && (target.alive ?? !!target.agent);
     if (task && doubt.has(self) && !own) return refused(`本任務的歸屬資料有問題（${doubt.get(self)}）`);
     // A doubted other task may own a session nobody claims right now.
@@ -289,7 +297,10 @@ export function readCommanderScope({ env = process.env, selfHandle = env.HERDR_P
     const decision = mutation(origin);
     if (!decision.ok) return decision;
     if (!normalize(origin.cwd) || normalize(origin.cwd) !== normalize(target.cwd)) return refused("交棒目標的工作目錄已變更");
-    if ([...owners(target)].some((t) => t !== self)) return refused("交棒目標屬於其他已登記任務");
+    const targetOwners = owners(target);
+    // Own-pane handoff inside one owning task: the successor may be a fresh, unregistered session there.
+    const sole = ownPaneOwners(origin);
+    if (!(sole?.size === 1 && [...targetOwners].every((t) => sole.has(t))) && [...targetOwners].some((t) => t !== self)) return refused("交棒目標屬於其他已登記任務");
     return { ok: true, sessionId: target.sessionId };
   }
   const notice = doubt.size ? `${doubt.size} 筆歸屬資料無法讀取，相關操作暫停（${[...doubt.values()][0]}）` : null;
