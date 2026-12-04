@@ -191,7 +191,7 @@ test("蒸餾提醒：第 19 份不提醒、第 20 份提醒並寫路徑清單、
   add(20);
   archiveTranscripts();
   const line = distillReminder();
-  assert.match(line, /^\[蒸餾\] 已保存 20 份.*已蒸餾/);
+  assert.match(line, /^\[蒸餾\] 已保存 20 份.*總指揮跑 `console\.mjs distilled --all`/);
   assert.ok(line.includes(distillList()));
   const listed = fs.readFileSync(distillList(), "utf8").trim().split("\n");
   assert.equal(listed.length, 20);
@@ -207,6 +207,20 @@ test("蒸餾提醒：第 19 份不提醒、第 20 份提醒並寫路徑清單、
   archiveTranscripts();
   assert.match(distillReminder(), /已保存 20 份/);
   assert.match(fs.readFileSync(distillList(), "utf8"), /sid-21\.jsonl/);
+});
+
+test("蒸餾標記 --all：一次標到最後一份封存，不限 20 份；沒有待蒸餾就不動", () => {
+  freshLog();
+  const add = (i) => register(`all-${String(i).padStart(2, "0")}`, transcript(`all-${String(i).padStart(2, "0")}`, [reply(`a${i}`, T(i))]));
+  for (let i = 1; i <= 47; i++) add(i);
+  archiveTranscripts();
+  assert.match(markDistilled({ all: true }), /已標記處理到第 47 份.*目前累積 0 份/);
+  assert.equal(distillReminder({ start: true }), null, "標到最後一份後重啟不提醒");
+  assert.match(markDistilled({ all: true }), /沒有待蒸餾/);
+  for (let i = 48; i <= 52; i++) add(i);
+  archiveTranscripts();
+  assert.match(markDistilled(), /還沒累積到 20 份（目前 5 份）/, "不帶 --all 仍要滿 20 份");
+  assert.match(markDistilled({ all: true }), /已標記處理到第 52 份/, "--all 不足 20 份也標");
 });
 
 test("子指令：直接路徑、變數別名都算，讀檔不算", () => {

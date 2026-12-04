@@ -233,6 +233,7 @@ const { values, positionals } = parseArgs({
     prune: { type: "boolean", default: false },
     text: { type: "string" },
     id: { type: "string" },
+    all: { type: "boolean", default: false },
   },
 });
 
@@ -1205,7 +1206,7 @@ function report() {
 }
 
 function distilled() {
-  console.log(markDistilled());
+  console.log(markDistilled({ all: values.all }));
 }
 
 function readConfig() {
