@@ -2732,7 +2732,7 @@ test("蒸餾提醒：保存的對話紀錄滿 20 份時 watcher 印一行提醒�
   const dir = fake();
   const env = { WORKTREE_CONSOLE_LOG_DIR: log, WATCH_TIMEOUT_MS: "300" };
   const first = run("watch.mjs", [], { dir, env });
-  assert.match(first.lines[0], /^\[蒸餾\] 已保存 20 份對話紀錄待蒸餾，這批 20 份的路徑清單：.*distill-batch\.txt；處理完打「已蒸餾」$/);
+  assert.match(first.lines[0], /^\[蒸餾\] 已保存 20 份對話紀錄待蒸餾，這批 20 份的路徑清單：.*distill-batch\.txt；蒸餾完由總指揮跑 `console\.mjs distilled --all`$/);
   assert.match(first.lines.at(-1), /^baseline: /);
   assert.equal(first.lines.length, 2);
   assert.equal(fs.readFileSync(path.join(log, "distill-batch.txt"), "utf8").trim().split("\n").length, 20);

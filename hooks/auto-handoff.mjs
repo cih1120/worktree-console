@@ -21,6 +21,9 @@ let handoffScope = null;
 const currentScope = () => handoffScope ?? readCommanderScope();
 let cacheAction = false;
 
+// A cache handoff only the watcher's handing record authorizes; without one, no own-pane exception.
+const cacheActor = (handle, sessionId) => cacheHandoffActor(handle, sessionId) ?? { sessionId, ownPane: false };
+
 function handoffDecision(input, destination = false) {
   const scope = readCommanderScope();
   if (scope.reason) return scope.mutation({});
@@ -49,7 +52,7 @@ function handoffDecision(input, destination = false) {
       return { terminals: terms.result.terminals ?? [], ps: ps.result.worktrees ?? [] };
     },
   };
-  const actor = cacheAction ? cacheHandoffActor(term.handle, input.session_id || input.session) : null;
+  const actor = cacheAction ? cacheActor(term.handle, input.session_id || input.session) : null;
   return checkMutation(manager, destination ? { handle: input.newHandle, continuationOf: term.handle } : { handle: term.handle }, destination ? { sessionId: input.newSessionId, sourceSessionId: input.session_id || input.session } : { sessionId: input.session_id || input.session }, actor);
 }
 
@@ -856,7 +859,7 @@ async function stop(input) {
   cacheAction = !!cacheTrigger(readEntries(input.transcript_path, true));
   const decision = handoffDecision(input);
   if (!decision.ok) return tellUser(decision.reason);
-  const actor = cacheAction ? cacheHandoffActor(terminalOf()?.handle, input.session_id) : null;
+  const actor = cacheAction ? cacheActor(terminalOf()?.handle, input.session_id) : null;
   handoffScope = readCommanderScope(actor ?? { sessionId: input.session_id });
   let st = readJson(stateFile(session), {});
   const entries = readEntries(input.transcript_path, true);
@@ -1015,7 +1018,7 @@ async function stop(input) {
 // The note lives outside the project, so default permission mode would stop to ask before writing it.
 function preToolUse(input) {
   cacheAction = !!cacheTrigger(readEntries(input.transcript_path ?? "", true));
-  const actor = cacheAction ? cacheHandoffActor(terminalOf()?.handle, input.session_id) : null;
+  const actor = cacheAction ? cacheActor(terminalOf()?.handle, input.session_id) : null;
   handoffScope = readCommanderScope(actor ?? { sessionId: input.session_id });
   const file = input.tool_input?.file_path;
   if (!input.session_id || !file || path.resolve(file) !== notePath(input.session_id)) return;

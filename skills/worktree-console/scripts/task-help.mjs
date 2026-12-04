@@ -19,7 +19,8 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
 報告與驗收
   report submit --item <id> --evidence <報告路徑> --reviewer <commander|Hannah>
   report accept --id <報告> --by <角色> | report reject --id <報告> --reason <未達條件> | report ack [--settled]
-  report accept --round <大項> --by Hannah（整輪：大項底下等她驗的報告一次收）；面板按的加 --via panel
+  report withdraw --id <報告> --reason <理由>（她要驗的版本還在改：撤回，等新版再交）
+  report accept --round <大項> --by Hannah（整輪：大項底下等她驗的報告一次收）；面板按的加 --via panel；她核准合併的：--via merge --authorization <授權>（合併即驗收，Hannah 2026-12-04）
   item close --id <小項> --evidence <commit|網址|絕對路徑> [--summary <結果>]（只限 verifier 是 commander 的小事；建項時 --verifier commander）
 外派（fork）
   run start --item <id> --label <名稱> --executor <host:id> --mode independent --next <下一步> [--new-item --title <名稱> --criterion <條件> (--parent <大項>|--group-title <新大項> [--continues <舊大項>…])]

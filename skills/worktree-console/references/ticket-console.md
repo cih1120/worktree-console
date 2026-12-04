@@ -74,7 +74,7 @@ orca `--json` 回傳一律是 `{ok, result}`；`ok:false` 時看 `error.code`（
 | 需求訪談的子 session 回報「定稿完成」（交棒） | `handoff.md` |
 | 「關掉 <票號>」（〈關閉〉） | `close.md` |
 | 「清理 branch」「prune」（列出並清掉已合併的本地 branch 與 worktree） | `prune.md` |
-| 「報表」「最近卡在哪」等要看紀錄、打「已蒸餾」（〈過程紀錄〉） | `process-log.md` |
+| 「報表」「最近卡在哪」等要看紀錄、蒸餾完標記（〈過程紀錄〉） | `process-log.md` |
 | `todo` 印 `skip:no-config`（待開工提醒的設定與篩選規則） | `todo-config.md` |
 | 使用者問為什麼是這個狀態或階段，或寫詳情建議需要判斷階段時 | `status-stage.md` |
 | 「封存 <代號>」（〈封存〉） | `archive.md` |

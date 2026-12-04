@@ -1265,3 +1265,34 @@ test("重開機後：別任務文件用 ~ 或沒有 Worktree 字樣的行提到�
     refusedClose(g.close(g.f.workA), /其他已登記任務/);
   }
 });
+
+test("未登記的工作線分身可交棒給自己的分頁", (t) => {
+  const f = fixture(t);
+  // 任務 A 最新的收據（gen 2）指向 workA；較舊的 gen 1 指向別的 worktree，證明取的是最新那筆。
+  f.receipt("a-older", f.taskA, path.join(f.root, "workA-old"), "code", 1);
+  f.receipt("a", f.taskA, f.workA, "code", 2);
+  // w1:p2 沒有任何登記，readCommanderScope 的 mine 為空；它的 cwd 正是 workA。
+  const selfHandle = "w1:p2";
+  const selfSession = "worker-a";
+  const scope = f.scope({ selfHandle, sessionId: selfSession });
+  assert.equal(scope.task, null);
+  assert.equal(scope.identity, null);
+  const own = { handle: selfHandle, cwd: f.workA, alive: true, sessionId: selfSession };
+  const decision = scope.mutation(own);
+  assert.equal(decision.ok, true, decision.reason);
+  // 交棒給同一個 worktree 上的新分頁（不同 handle、未登記）。
+  const successor = { handle: "w1:p3", cwd: f.workA, alive: true, sessionId: "successor" };
+  const handed = scope.continuation(own, successor);
+  assert.equal(handed.ok, true, handed.reason);
+  assert.equal(handed.sessionId, "successor");
+  // 別任務（任務 B）的總指揮操作這個 worker 分頁仍然被拒。
+  const commanderB = f.scope({ selfHandle: "w2:p1", sessionId: "other" });
+  assert.match(commanderB.mutation(own).reason, /其他已登記任務/);
+  // 已登記在任務 B 的 session 站在任務 A 的分頁上：不套用例外。
+  f.register("b-elsewhere", f.taskB, "w5:p1", "b-session", "2026-10-08T00:00:00Z");
+  const fromB = f.scope({ selfHandle: "w1:p2", sessionId: "b-session" });
+  assert.match(fromB.mutation({ ...own, sessionId: "b-session" }).reason, /其他已登記任務/);
+  // 沒有分頁身分的 session 對路徑目標也不套用例外。
+  const paneless = readCommanderScope({ env: { ...f.env, HERDR_PANE_ID: "" }, sessionId: "worker-a" });
+  assert.match(paneless.mutation({ path: f.workA, alive: true }).reason, /其他已登記任務/);
+});

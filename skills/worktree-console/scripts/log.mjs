@@ -652,23 +652,25 @@ function distillBatch() {
 }
 
 // One line once the copies since the last mark reach 20: when the 20th lands, and again on every console start
-// until `已蒸餾` is marked.
+// until the commander marks it with `console.mjs distilled --all`.
 export function distillReminder({ start = false } = {}) {
   try {
     const { order, s, batch } = distillBatch();
     if (batch.length < DISTILL_EVERY || (s.reminded && !start)) return null;
     fs.writeFileSync(distillList(), `${batch.map((id) => path.join(archiveDir(), `${id}.jsonl`)).join("\n")}\n`);
     writeJson(distillState(), { ...s, reminded: true });
-    return `[蒸餾] 已保存 ${order.length - s.mark} 份對話紀錄待蒸餾，這批 ${DISTILL_EVERY} 份的路徑清單：${distillList()}；處理完打「已蒸餾」`;
+    return `[蒸餾] 已保存 ${order.length - s.mark} 份對話紀錄待蒸餾，這批 ${DISTILL_EVERY} 份的路徑清單：${distillList()}；蒸餾完由總指揮跑 \`console.mjs distilled --all\``;
   } catch {
     return null;
   }
 }
 
-export function markDistilled(now = new Date()) {
+// Plain: one batch of 20. `all`: through the newest archived copy, so a retro over several batches is one command.
+export function markDistilled({ all = false, now = new Date() } = {}) {
   const { order, s, batch } = distillBatch();
-  if (batch.length < DISTILL_EVERY) return `[蒸餾] 還沒累積到 ${DISTILL_EVERY} 份（目前 ${order.length - s.mark} 份），不用標記`;
-  const mark = s.mark + DISTILL_EVERY;
+  const pending = order.length - s.mark;
+  if (all ? pending === 0 : batch.length < DISTILL_EVERY) return all ? "[蒸餾] 沒有待蒸餾的對話紀錄，不用標記" : `[蒸餾] 還沒累積到 ${DISTILL_EVERY} 份（目前 ${pending} 份），不用標記`;
+  const mark = all ? order.length : s.mark + DISTILL_EVERY;
   ensureLogRepo();
   writeJson(distillState(), { mark, reminded: false, markedAt: now.toISOString() });
   return `[蒸餾] 已標記處理到第 ${mark} 份，下一批從第 ${mark + 1} 份起算（目前累積 ${order.length - mark} 份）`;
