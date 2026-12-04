@@ -1,6 +1,7 @@
 // The one format for everything Hannah reads about what waits on her: the question card (範本 B) and the 待決 row.
 // The panel, 「狀況」, pending-hannah.md, the menus and the handoff all print through here; `task question ask` refuses a
 // question this file calls incomplete, and the tests reject a row it calls broken. Ids stay out of her view.
+import { activeRun } from "./task-runs.mjs";
 
 /** What a question must carry so it reads alone, after any number of commander handoffs (2026-11-28 Hannah). */
 export const CARD_FIELDS = Object.freeze([
@@ -200,7 +201,8 @@ export function pendingForHannah(source, { now = Date.now(), say: named0 = (text
   const leaves = (state.items ?? []).filter((item) => item.kind === "leaf" && !CLOSED.has(item.status));
   const answer = (state.questions ?? []).filter((question) => question.status === "open")
     .map((question) => ({ key: `question:${question.id}`, kind: "question", id: question.id, row: questionRow(question, { say }), card: questionCard(question, { say }) }));
-  const accept = acceptRows(leaves.filter((item) => item.status === "review" && item.review?.reviewer === "Hannah"), { items, reports, title, named, say, now });
+  const accept = acceptRows(leaves.filter((item) => item.status === "review" && item.review?.reviewer === "Hannah"
+    && !(source.runs ?? []).some((run) => run.itemId === item.id && activeRun(run))), { items, reports, title, named, say, now });
   const glance = leaves.filter((item) => ["blocked", "waiting", "queued"].includes(item.status) && WAITS_ON_HER.test(`${next(item)} ${item.waitingOnFull ?? item.waitingOn ?? ""}`))
     .map((item) => {
       const why = say(item.waitingOnFull ?? item.waitingOn ?? "") || next(item);

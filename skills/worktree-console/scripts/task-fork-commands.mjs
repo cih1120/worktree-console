@@ -12,7 +12,7 @@ import { activeRun } from "./task-runs.mjs";
 import { cardRefusal } from "./question-card.mjs";
 
 // Fork-only typed commands for the owner-facing records; the core command set stays untouched.
-export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "question withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
+export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "question withdraw", "report withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
 export const FORK_FLAG_OPTIONS = Object.freeze({
   "over-quota": { type: "boolean" },
   notes: { type: "string" }, header: { type: "boolean" },
@@ -30,7 +30,7 @@ const FORK_ONLY = new Set([...FORK_COMMANDS.filter((name) => name !== "rename"),
 /** Commands that need the full fork state; a reduced state must be upgraded first. */
 export const needsUpgrade = (operation, values = {}) => FORK_ONLY.has(operation) || (operation === "item add" && values["group-title"] !== undefined) || (operation === "item update" && (values.line !== undefined || values["no-line"] || values["blocked-by"] !== undefined || values["clear-blocked"]))
   || (operation === "report ack" && values.settled !== undefined) || (operation === "report submit" && values.summary !== undefined)
-  || (["report accept", "report reject"].includes(operation) && (values.round !== undefined || values.via !== undefined));
+  || (["report accept", "report reject"].includes(operation) && (values.round !== undefined || values.via !== undefined || values.authorization !== undefined));
 export const upgradeMessage = (operation) => `「task ${operation}」需要完整 fork 狀態；此任務是 reduced 狀態，請先執行 console.mjs task-upgrade --dir <資料夾>（--check 只檢查）。`;
 
 const text = (value, name) => { if (typeof value !== "string" || !value.trim()) fail("INVALID_COMMAND", `${name} 必須是非空字串`); return value; };
@@ -245,10 +245,10 @@ export function forkFlagEnvelope(operation, v, state) {
     case "report ack": return v.settled ? { data: { settled: true, ...(v.id ? { id: v.id } : {}) } } : null;
     case "report accept":
     case "report reject":
-      if (v.round === undefined && v.via === undefined) return null;
+      if (v.round === undefined && v.via === undefined && v.authorization === undefined) return null;
       if (v.round !== undefined && (operation === "report reject" || v.id !== undefined)) fail("INVALID_COMMAND", "--round 只搭配 report accept，且不與 --id 同用");
       if (v.expect !== undefined && v.round === undefined) fail("INVALID_COMMAND", "--expect 只搭配 --round");
-      return { data: { ...(v.id !== undefined ? { id: v.id } : {}), ...(v.round !== undefined ? { round: v.round } : {}), ...(v.expect !== undefined ? { expect: v.expect.split(",").filter(Boolean) } : {}), by: v.by, ...(v.reason !== undefined ? { reason: v.reason } : {}), ...(v.via !== undefined ? { via: v.via } : {}) } };
+      return { data: { ...(v.id !== undefined ? { id: v.id } : {}), ...(v.round !== undefined ? { round: v.round } : {}), ...(v.expect !== undefined ? { expect: v.expect.split(",").filter(Boolean) } : {}), by: v.by, ...(v.reason !== undefined ? { reason: v.reason } : {}), ...(v.via !== undefined ? { via: v.via } : {}), ...(v.authorization !== undefined ? { authorization: v.authorization } : {}) } };
     case "item close": return { data: { id: v.id, evidence: v.evidence, ...(v.summary !== undefined ? { summary: v.summary } : {}) } };
     case "claim reconcile":
       if (!v.confirm === !v.void) fail("INVALID_COMMAND", "用法：task claim reconcile --id <claim> (--confirm --evidence <接手 transcript> | --void --authorization <授權 id> --reason <理由> | --void 結清無人接手的工作線交棒)");
@@ -263,6 +263,7 @@ export function forkFlagEnvelope(operation, v, state) {
       ...(v["if-unanswered"] !== undefined ? { ifUnanswered: v["if-unanswered"] } : {}), ...(v.menu ? { via: "menu" } : {}) } };
     case "question answer": return { data: { id: v.id, answer: v.answer, ...answerOperations(v) } };
     case "question withdraw": return { data: { id: v.id, reason: v.reason } };
+    case "report withdraw": return { data: { id: v.id, reason: v.reason } };
     case "decision record": return { data: { ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...(v.supersedes ? { supersedes: v.supersedes } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "authorization record": return { data: { ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...one("scope"), ...(v.expires !== undefined ? { expiresAt: v.expires } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "authorization use": return { data: { id: v.id } };
@@ -411,6 +412,23 @@ export function forkOperation(root, state, command, data, now) {
       if (question.status !== "open") fail("QUESTION_CLOSED", `問題 ${question.id} 已${question.status === "answered" ? "回答" : "撤回"}`);
       question.status = "withdrawn"; question.withdrawnReason = text(data.reason, "reason"); question.withdrawnAt = now;
       return { id: question.id, status: question.status };
+    }
+    // She is being asked to verify a version that newer work is already replacing; it leaves her queue until the new one arrives.
+    case "report withdraw": {
+      keys(data, ["id", "reason"]);
+      const report = find(state, "reports", text(data.id, "id"));
+      const item = find(state, "items", report.itemId);
+      const reason = text(data.reason, "reason");
+      if (report.history || report.acceptance?.status !== "pending" || item.status !== "review" || item.review?.reportId !== report.id) fail("NOT_REVIEW", "報告不是目前待驗收交付");
+      const copied = item.review?.revisitAt;
+      report.acceptance = { status: "withdrawn", by: "總指揮", at: now, reason };
+      report.history = true;
+      report.ack = true;
+      item.status = "doing";
+      item.nextAction = "新版完成後再交驗收";
+      delete item.review;
+      if (copied !== undefined && item.revisitAt === copied) delete item.revisitAt;
+      return { id: report.id };
     }
     case "authorization record": {
       keys(data, ["id", "text", "sourceRef", "scope", "expiresAt", "supersedes", "affectedItemIds", "at"]);

@@ -94,6 +94,16 @@ test("要你驗收去重：同一大項或同一份證據只一列，新版報�
   assert.doesNotMatch(accept, /偵察：票狀態/);
 });
 
+test("她要驗的報告若該項有執行中的外派，就不列進要你驗收；外派結束後才列", () => {
+  const acceptOf = (value) => statusView(value, { notes: "/n", now: NOW }).split("*要你驗收")[1]?.split("*要你看一眼")[0] ?? "";
+  assert.match(acceptOf(STATE), /開下一任按鈕/);
+  const state = structuredClone(STATE);
+  state.runs = [...state.runs, { id: "run-review-001", itemId: "review-hannah-1", status: "running", startedAt: new Date(NOW - 1800_000).toISOString(), executor: { host: "herdr", id: "panel-1127" }, hostIds: { pane: "w1:worker" } }];
+  assert.doesNotMatch(acceptOf(state), /開下一任按鈕/);
+  state.runs.at(-1).status = "completed";
+  assert.match(acceptOf(state), /開下一任按鈕/);
+});
+
 test("交接照抄段：待 Hannah 的題目卡、policy.md 的不做與要她點頭、在途外派，原文不改寫", async (t) => {
   const { handoffDoc } = await import("../skills/worktree-console/scripts/task-handoff-doc.mjs");
   const notes = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "wtc-notes-"));

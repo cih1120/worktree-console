@@ -340,18 +340,25 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
     case "claim reconcile": return reconcileClaim(state, data, now, actor);
     case "report accept":
     case "report reject": {
-      const { via, round, expect, ...rest } = data ?? {};
-      if (via !== undefined && via !== "panel") fail("INVALID_COMMAND", "--via 只接受 panel（Hannah 在面板上按的）");
+      const { via, round, expect, authorization, ...rest } = data ?? {};
+      if (via !== undefined && !["panel", "merge"].includes(via)) fail("INVALID_COMMAND", "--via 只接受 panel（面板按的）或 merge（她核准的合併，帶 --authorization）");
+      if (via === "merge" && command !== "report accept") fail("INVALID_COMMAND", "--via merge 只搭配 report accept");
+      if (via === "merge") {
+        if (authorization === undefined) fail("AUTH_REQUIRED", "--via merge 須帶 --authorization <授權 id>");
+        const auth = (state.authorizations ?? []).find((entry) => entry.id === authorization);
+        if (!auth || auth.status === "revoked") fail("AUTH_NOT_FOUND", `找不到授權：${authorization}`);
+      }
+      if (authorization !== undefined && via !== "merge") fail("INVALID_COMMAND", "--authorization 只搭配 --via merge");
       // A whole round in one transaction: every report under the group the reviewer can accept now, all or nothing.
       if (round !== undefined) {
-        keys(data, ["round", "by", "via", "expect"]);
+        keys(data, ["round", "by", "via", "expect", "authorization"]);
         const by = reviewerRole(rest.by) ?? text(rest.by, "by");
         const group = find(state, "items", text(round, "round"));
         const reports = acceptableUnder(state, group.id, by);
         if (!reports.length) fail("NOTHING_TO_ACCEPT", `「${group.titleFull ?? group.title}」底下沒有等 ${by} 驗收的報告`);
         // What was on screen when she pressed: a report that arrived since is never accepted in her name.
         if (data.expect !== undefined && [...reports.map((entry) => entry.reportId)].sort().join() !== [...data.expect].sort().join()) fail("ROUND_CHANGED", "這一輪的待驗收報告已經變了，沒有寫入；看過新的再按");
-        const accepted = reports.map(({ reportId }) => applyTyped(root, state, command, { id: reportId, by, ...(via !== undefined ? { via } : {}) }, now, actor, fault, submission, recovering).id);
+        const accepted = reports.map(({ reportId }) => applyTyped(root, state, command, { id: reportId, by, ...(via !== undefined ? { via } : {}), ...(authorization !== undefined ? { authorization } : {}) }, now, actor, fault, submission, recovering).id);
         return { id: group.id, accepted };
       }
       const report = find(state, "reports", rest.id);
@@ -363,6 +370,7 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       // The review's revisit time was copied onto the item; once the review is over it is not the item's own any more.
       if (item && copied !== undefined && item.revisitAt === copied) delete item.revisitAt;
       if (via !== undefined) report.acceptance.via = via;
+      if (authorization !== undefined) report.acceptance.authorizationId = authorization;
       report.ack = true;
       return result;
     }
