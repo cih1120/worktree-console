@@ -520,12 +520,18 @@ export function executeTaskBatch(root, entries, { batchId = randomUUID(), option
   // Run request and result files wait for the snapshot: a later entry's failure must not leave a result the next read collects.
   const files = [];
   const deferred = { ...options, write: (file, content) => files.push([file, content]) };
+  // A group-title an earlier entry already opened in this batch names that group: its twin exists only inside the batch.
+  const opened = new Map();
   const steps = resolved.map((entry, index) => (current, now, results) => {
     const { op, values } = batchValues(entry, index, results);
+    const title = values["group-title"]?.normalize("NFC").trim();
+    if (title && opened.has(title) && !values.continues) { delete values["group-title"]; values.parent = opened.get(title); }
     if (op === "question answer" && !current.questions.some((question) => question.id === values.id)) refuseArchivedAnswer(root, values.id);
     const built = flagCommand(op, values, current, forkFlagEnvelope);
     const tx = transaction(root, built.operation, { commandId: `${batchId}:${index}`, expectedRevision: current.revision, actor: built.actor, data: built.data }, deferred);
-    return { command: built.operation, actor: built.actor, requestHash: tx.requestHash, result: tx.apply(current, now) };
+    const result = tx.apply(current, now);
+    if (title && result?.groupId && !opened.has(title)) opened.set(title, result.groupId);
+    return { command: built.operation, actor: built.actor, requestHash: tx.requestHash, result };
   });
   const batchHash = createHash("sha256").update(JSON.stringify(canonical(entries))).digest("hex");
   const generate = (current) => transaction(root, "read", {}, options).generate(current);

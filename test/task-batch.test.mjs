@@ -36,6 +36,19 @@ test("a batch writes every entry once, one event per command, and prints one lin
   assert.deepEqual(events.map((event) => [event.command, event.revision]), [["item add", before.revision + 1], ["item add", before.revision + 2], ["decision record", before.revision + 3], ["item update", before.revision + 4], ["item start", before.revision + 5]]);
 });
 
+test("entries sharing a group-title in one batch land under the one group the first entry opens", (t) => {
+  const task = makeTask(t);
+  const result = batch(task, [
+    { op: "item add", "group-title": "接手後各線對齊", title: "查剩餘工作", criterion: "查清", next: "派偵察" },
+    { op: "item add", "group-title": "接手後各線對齊", title: "偵察各線", criterion: "報告", next: "等報告" },
+  ]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const state = task.state();
+  const groups = state.items.filter((item) => item.title === "接手後各線對齊");
+  assert.equal(groups.length, 1);
+  assert.deepEqual(result.json.ids.map((id) => state.items.find((item) => item.id === id).parentId), [groups[0].id, groups[0].id]);
+});
+
 test("a failing entry in the middle writes nothing and names that entry with its code", (t) => {
   const task = makeTask(t);
   assert.equal(cli(task, ["item", "add", "--title", "大項甲", "--id", "g1", "--group"]).status, 0);

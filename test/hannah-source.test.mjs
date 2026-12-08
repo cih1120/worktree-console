@@ -46,6 +46,18 @@ test("last-1 skips tool results, notifications, relays and subagents; the echo i
   assert.equal(decide(task, "last-2").json.code, "SOURCE_REF");
 });
 
+test("a message she sent mid-turn (a queued_command attachment) counts; a queued task notification does not", (t) => {
+  const task = withTranscript(t, [...ROWS,
+    { type: "attachment", uuid: "abab7777-0000-4000-8000-000000000007", timestamp: "2026-12-08T06:05:00.000Z", attachment: { type: "queued_command", prompt: "報工那邊批次也一起修", origin: { kind: "human" }, humanTurn: true } },
+    { type: "attachment", uuid: "acac8888-0000-4000-8000-000000000008", timestamp: "2026-12-08T06:06:00.000Z", attachment: { type: "queued_command", prompt: "<task-notification>完成</task-notification>", origin: { kind: "task-notification" } } },
+  ]);
+  const result = decide(task, "last");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.source, "報工那邊批次也一起修");
+  assert.match(task.state().decisions.at(-1).sourceRef, /原話（5e55a0f0\/abab7777）：「報工那邊批次也一起修」$/);
+  assert.equal(decide(task, "~批次也一起").status, 0);
+});
+
 test("~snippet finds her newest message containing it; an explicit session prefix works without the session variable", (t) => {
   const task = withTranscript(t);
   delete task.env.CLAUDE_CODE_SESSION_ID;

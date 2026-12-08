@@ -59,14 +59,17 @@ function refusal(entry) {
   if (RELAY.test(text)) return "中控台或總指揮轉送";
   return null;
 }
+// A message she sends while a turn runs is absorbed into it as a queued_command attachment, never a user entry.
+const queued = (entry) => entry.type === "attachment" && entry.attachment?.type === "queued_command" && entry.attachment.origin?.kind === "human" && typeof entry.attachment.prompt === "string";
 function readRows(file) {
   const rows = [];
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-    if (!line.includes('"user"')) continue;
+    if (!line.includes('"user"') && !line.includes('"queued_command"')) continue;
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
-    if (entry.type !== "user" || typeof entry.uuid !== "string") continue;
-    rows.push(entry);
+    if (typeof entry.uuid !== "string") continue;
+    if (queued(entry)) rows.push({ type: "user", uuid: entry.uuid, timestamp: entry.timestamp, origin: entry.attachment.origin, message: { role: "user", content: entry.attachment.prompt } });
+    else if (entry.type === "user") rows.push(entry);
   }
   return rows;
 }

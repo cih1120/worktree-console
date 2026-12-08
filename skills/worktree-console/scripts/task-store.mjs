@@ -89,7 +89,9 @@ function pruneBackups(root, previousRevision) {
   }
 }
 // Only a holder verified alive is worth waiting for; a lock of unknown or uncertain ownership is refused at once.
-const LOCK_TRIES = 3;
+// A read regenerates every view under the lock; on a task with 1,600 items that holds it over a second while the panel and
+// watcher poll, so a writer waits up to ~10 s before reporting LOCKED.
+const LOCK_TRIES = 20;
 function lock(root, fault = () => {}) {
   for (let attempt = 1; ; attempt++) {
     try { return holdFile(taskPath(root, ".console/transaction.lock", true), { fault }); }
