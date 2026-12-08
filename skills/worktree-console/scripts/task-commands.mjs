@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
-import { coreTaskMain, flagCommand, CORE_FLAG_OPTIONS } from "./task-core-cli.mjs";
+import { coreTaskMain, flagCommand, parseCoreTaskArgs, CORE_FLAG_OPTIONS } from "./task-core-cli.mjs";
 import { wordingWarnings } from "./question-wording.mjs";
-import { withSourceRef } from "./hannah-source.mjs";
+import { withSourceRef, SOURCE_REF_COMMANDS } from "./hannah-source.mjs";
 import { DIGEST_COMMANDS } from "./task-digest.mjs";
 import { OUTWARD_COMMANDS } from "./task-outward.mjs";
 import { RECONCILE_COMMANDS } from "./task-reconcile.mjs";
@@ -142,9 +142,9 @@ function fitInput(command, data) {
 export const settledReports = (state) => state.reports.filter((report) => !report.ack && (report.history || superseded(state, report) || report.acceptance?.status !== "pending"
   || !currentReport(find(state, "items", report.itemId), report)));
 const operationsDigest = (operations = []) => createHash("sha256").update(JSON.stringify(canonical(operations))).digest("hex");
-function typedOperation(root, state, command, data, now, actor, fault, submission, recovering = false) {
+function typedOperation(root, state, command, data, now, actor, fault, submission, recovering = false, write = atomicWrite) {
   const input = fitInput(command, data);
-  const result = applyTyped(root, state, command, input.data, now, actor, fault, submission, recovering);
+  const result = applyTyped(root, state, command, input.data, now, actor, fault, submission, recovering, write);
   input.place(state, result);
   return result;
 }
@@ -176,7 +176,7 @@ function applySupersede(root, state, plan, now) {
   }
   return { merged, moved, cancelledGroups };
 }
-function applyTyped(root, state, command, data, now, actor, fault, submission, recovering) {
+function applyTyped(root, state, command, data, now, actor, fault, submission, recovering, write) {
   switch (command) {
     case "question answer": {
       keys(data, ["id", "answer", "operations"]);
@@ -301,7 +301,7 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       item.status = "doing"; item.nextAction = startNext ?? RUN_START_NEXT;
       delete item.selfStarted;
       checked(state, validateTaskState);
-      atomicWrite(taskPath(root, `runs/${run.id}/request.json`, true), JSON.stringify(run, null, 2) + "\n", fault);
+      write(taskPath(root, `runs/${run.id}/request.json`, true), JSON.stringify(run, null, 2) + "\n", fault);
       const supersededResult = continues.length ? applySupersede(root, state, supersedePlan(state, { from: continues, into: item.parentId }), now) : undefined;
       return { id: run.id, attemptId: run.attemptId, specRevision: run.specRevision, ...(newItemId ? { itemId: newItemId } : {}), ...(supersededResult ? { superseded: supersededResult } : {}) };
     }
@@ -328,7 +328,7 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       run.resultRef = `runs/${run.id}/result.json`;
       evaluateCompletion(root, item, report, submittedAt, review);
       checked(state, validateTaskState);
-      if (!durable) atomicWrite(taskPath(root, run.resultRef, true), JSON.stringify({ run, report, submittedAt, submission, requestHash: requestHash(command, submission) }, null, 2) + "\n", fault);
+      if (!durable) write(taskPath(root, run.resultRef, true), JSON.stringify({ run, report, submittedAt, submission, requestHash: requestHash(command, submission) }, null, 2) + "\n", fault);
       return { id: report.id, history: report.history, status: item.status };
     }
     case "report submit": {
@@ -413,7 +413,7 @@ function transaction(root, command, envelope, options) {
   };
   return { ...envelope, command, validate: validateTaskState, requestHash: requestHash(command, envelope), fault: options.fault, generate, apply(state, now) {
     if (command !== "run submit") checkQueueOwner(state, envelope.actor);
-    const result = typedOperation(root, state, command, envelope.data, now, envelope.actor, options.fault, envelope, options.recovering);
+    const result = typedOperation(root, state, command, envelope.data, now, envelope.actor, options.fault, envelope, options.recovering, options.write);
     propagateCompletion(state);
     settleReports(state);
     pruneFullText(state);
@@ -517,15 +517,21 @@ export function executeTaskBatch(root, entries, { batchId = randomUUID(), option
     } catch (error) { error.batchIndex = index; throw error; }
   });
   const state = readTask(root, validateTaskState);
-  const generate = (current) => transaction(root, "read", {}, options).generate(current);
+  // Run request and result files wait for the snapshot: a later entry's failure must not leave a result the next read collects.
+  const files = [];
+  const deferred = { ...options, write: (file, content) => files.push([file, content]) };
   const steps = resolved.map((entry, index) => (current, now, results) => {
     const { op, values } = batchValues(entry, index, results);
+    if (op === "question answer" && !current.questions.some((question) => question.id === values.id)) refuseArchivedAnswer(root, values.id);
     const built = flagCommand(op, values, current, forkFlagEnvelope);
-    const tx = transaction(root, built.operation, { commandId: `${batchId}:${index}`, expectedRevision: current.revision, actor: built.actor, data: built.data }, options);
+    const tx = transaction(root, built.operation, { commandId: `${batchId}:${index}`, expectedRevision: current.revision, actor: built.actor, data: built.data }, deferred);
     return { command: built.operation, actor: built.actor, requestHash: tx.requestHash, result: tx.apply(current, now) };
   });
   const batchHash = createHash("sha256").update(JSON.stringify(canonical(entries))).digest("hex");
-  return { ...commitTaskBatch(root, { batchId, batchHash, expectedRevision: state.revision, steps, generate, validate: validateTaskState, fault: options.fault }), echoes };
+  const generate = (current) => transaction(root, "read", {}, options).generate(current);
+  const outcome = commitTaskBatch(root, { batchId, batchHash, expectedRevision: state.revision, steps, generate, validate: validateTaskState, fault: options.fault });
+  if (!outcome.replay) for (const [file, content] of files) atomicWrite(file, content, options.fault);
+  return { ...outcome, echoes };
 }
 const BATCH_COMMAND = Object.freeze({
   batch({ root, values }) {
@@ -627,13 +633,20 @@ function codeReminder(root, data) {
   } catch {}
 }
 export async function taskMain(args, options = {}) {
+  let parsed = options.parsed;
+  try { parsed ??= parseCoreTaskArgs(args, FORK_FLAG_OPTIONS); } catch { return coreTaskMain("task", args, options); }
+  const operation = parsed.positionals.join(" ");
+  if (parsed.values["source-ref"] !== undefined && (parsed.values.file !== undefined || !SOURCE_REF_COMMANDS.includes(operation))) {
+    console.log(JSON.stringify({ ok: false, code: "INVALID_COMMAND", message: `--source-ref 只用在 ${SOURCE_REF_COMMANDS.join("、")} 的旗標寫法（不搭配 --file；批次請寫在每一筆裡）` }));
+    return 1;
+  }
   let echo;
   const flagEnvelope = (operation, values, state) => {
     const resolved = withSourceRef(operation, values);
     echo = resolved.echo;
     return forkFlagEnvelope(operation, resolved.values, state);
   };
-  return coreTaskMain("task", args, { ...options, flagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...BATCH_COMMAND, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS, ...ARCHIVE_COMMANDS, ...STATUS_COMMANDS }, execute: async (root, command, envelope = {}) => {
+  return coreTaskMain("task", args, { ...options, parsed, flagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...BATCH_COMMAND, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS, ...ARCHIVE_COMMANDS, ...STATUS_COMMANDS }, execute: async (root, command, envelope = {}) => {
     const quota = (command === "run launch" || (command === "run start" && envelope.data?.launch)) && !args.includes("--over-quota") ? tightQuota() : null;
     if (quota) fail("QUOTA_TIGHT", quotaRefusal(quota, "--over-quota"));
     const result = command === "run launch"

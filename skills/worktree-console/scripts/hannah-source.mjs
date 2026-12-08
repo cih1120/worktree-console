@@ -52,7 +52,7 @@ function refusal(entry) {
   if (menuText(entry)) return null;
   const content = entry.message?.content;
   if (Array.isArray(content) && content.some((block) => block?.type === "tool_result")) return "工具結果";
-  if (entry.isMeta || entry.promptSource === "system" || entry.origin?.kind !== "human") return "系統或背景通知";
+  if (entry.isMeta || entry.isCompactSummary || entry.promptSource === "system" || entry.origin?.kind !== "human") return "系統或背景通知";
   const text = typedText(content);
   if (!text) return "空訊息";
   if (text.startsWith("<") && !text.startsWith("<pasted_content")) return "自動訊息（task-notification 或指令）";
@@ -117,6 +117,7 @@ export function withSourceRef(operation, values, env = process.env) {
   const ref = values["source-ref"];
   if (ref === undefined) return { values };
   if (!SOURCE_REF_COMMANDS.includes(operation)) fail("INVALID_COMMAND", `--source-ref 只用在 ${SOURCE_REF_COMMANDS.join("、")}`);
+  if (operation === "run start" && !values["new-item"]) fail("INVALID_COMMAND", "run start 只有搭配 --new-item 才會存出處；--source-ref 不會被記下");
   if (values.source !== undefined) fail("INVALID_COMMAND", "--source 與 --source-ref 只能擇一");
   const { sourceRef, echo } = resolveSourceRef(ref, env);
   const { "source-ref": _, ...rest } = values;

@@ -93,3 +93,14 @@ test("a batch resolves source-ref per entry, echoes each, and names the entry wh
   assert.deepEqual([refused.status, refused.json.failed.index, refused.json.failed.code], [1, 1, "SOURCE_NOT_HUMAN"]);
   assert.deepEqual(task.state(), before);
 });
+
+test("--source-ref is refused where it would not be stored: run start without --new-item, --file envelopes, batch top level", (t) => {
+  const task = withTranscript(t);
+  const before = task.state();
+  assert.match(cli(task, ["run", "start", "--item", "leaf-a", "--label", "w1", "--executor", "codex:w1", "--next", "做", "--source-ref", "last"]).json.message, /--new-item/);
+  const file = path.join(task.home, "env.json");
+  fs.writeFileSync(file, "{}");
+  assert.match(cli(task, ["decision", "record", "--file", file, "--source-ref", "last"]).json.message, /不搭配 --file/);
+  assert.match(cli(task, ["batch", "--file", file, "--source-ref", "last"]).json.message, /每一筆/);
+  assert.deepEqual(task.state(), before);
+});

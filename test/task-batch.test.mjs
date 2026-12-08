@@ -102,3 +102,17 @@ test("a batch reads its list from stdin and carries question ask and answer with
   const question = task.state().questions.find((entry) => entry.id === "q1");
   assert.deepEqual([question.status, question.answer], ["answered", "登入"]);
 });
+
+test("run files wait for the snapshot: a failing batch leaves no request or result file, a passing one writes them", (t) => {
+  const task = makeTask(t);
+  const runsDir = path.join(task.root, "runs");
+  const start = { op: "run start", item: "leaf-a", label: "w1", executor: "codex:w1", mode: "independent", next: "等 w1 回報", id: "run-1" };
+  const failed = batch(task, [start, { op: "run submit", id: "run-1", executor: "codex:w1", outcome: "success", evidence: "/tmp/r.md", reviewer: "commander" }, { op: "rename", title: "中".repeat(16) }]);
+  assert.equal(failed.json.failed.index, 2);
+  assert.deepEqual(fs.existsSync(runsDir) ? fs.readdirSync(runsDir, { recursive: true }).filter((name) => fs.statSync(path.join(runsDir, name)).isFile()) : [], []);
+  assert.equal(cli(task, ["read"]).status, 0);
+  assert.equal(task.state().runs.length, 0, "a later read collects nothing");
+  const ok = batch(task, [start]);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.ok(fs.existsSync(path.join(runsDir, "run-1", "request.json")));
+});
