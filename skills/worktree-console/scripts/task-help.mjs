@@ -34,6 +34,11 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
   decision record --text <決定> --source <出處> [--supersedes <id>]
   authorization record --text <內容> --source <出處> [--expires <ISO 時間>] | authorization use|authorization revoke --id <id>
   outward settle --id <id> (--item|--report|--authorization <id>|--none <理由>)
+一次寫多筆（fork）
+  batch --file <ops.json|-> [--id <批次 id>]：內容是 [{"op":"item add","parent":"g1","title":"…",…}, …]，鍵就是上面的旗標名（去掉 --）
+    整批一次寫入，任何一筆失敗就全部不寫並指出第幾筆；"$N" 代表第 N 筆（從 0 起）建立的 id；同一 --id 重送不會寫兩次
+    可用：item add|update|move|start|cancel|reopen|wait|park|resume|close、decision record、question ask|answer|withdraw、run start|submit|abort、
+          report submit|accept|reject|ack|withdraw、authorization record|use|revoke、line add、rename（預覽、run launch、交棒仍要單筆）
 工作線與標題（fork）
   line add --label <名稱> [--worktree <路徑>] | line close --id <線> [--yes] | line reopen --id <線> | rename --title <標題>
 清理（console.mjs 頂層指令，不是 task 子指令）

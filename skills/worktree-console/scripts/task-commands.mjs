@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
-import { coreTaskMain } from "./task-core-cli.mjs";
+import { coreTaskMain, flagCommand, CORE_FLAG_OPTIONS } from "./task-core-cli.mjs";
+import { wordingWarnings } from "./question-wording.mjs";
 import { DIGEST_COMMANDS } from "./task-digest.mjs";
 import { OUTWARD_COMMANDS } from "./task-outward.mjs";
 import { RECONCILE_COMMANDS } from "./task-reconcile.mjs";
 import { ARCHIVE_COMMANDS, refuseArchivedAnswer } from "./task-archive.mjs";
-import { atomicWrite, writeIfChanged, taskPath, commitTask, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
+import { atomicWrite, writeIfChanged, taskPath, commitTask, commitTaskBatch, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
 import { evaluateCompletion, propagateCompletion, currentReport, settleReports, superseded, isMechanicalVerifier } from "./task-completion.mjs";
 import { generateTaskViews } from "./task-generated.mjs";
 import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff, reconcileClaim, lapsedWorkerClaim } from "./task-claims.mjs";
@@ -461,6 +462,82 @@ export function executeTaskCommand(root, command, envelope = {}, options = {}) {
   }, validateTaskState);
   return commitTask(root, transaction(root, command, envelope, options));
 }
+// Commands a batch may carry: plain record writes. Previews, launches, handoffs and reads stay single calls.
+export const BATCH_COMMANDS = Object.freeze(["item add", "item update", "item move", "item start", "item cancel", "item reopen", "item wait", "item park", "item resume", "item close",
+  "decision record", "question ask", "question answer", "question withdraw", "run start", "run submit", "run abort",
+  "report submit", "report accept", "report reject", "report ack", "report withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "rename"]);
+const BATCH_FLAGS = { ...CORE_FLAG_OPTIONS, ...FORK_FLAG_OPTIONS };
+const NOT_IN_BATCH = new Set(["dir", "file", "json", "tasks-dir", "columns", "section", "todo-graph", "expand", "timeline", "over-quota", "yes", "preview", "ids", "header", "notes", "since", "class", "menu"]);
+const BATCH_REF = /^\$(\d+)$/;
+/** One batch entry `{ op, ...flags }` as parsed flag values; `"$N"` stands for the id entry N returned. Throws INVALID_COMMAND naming the field. */
+export function batchValues(entry, index, results = []) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail("INVALID_COMMAND", "每一筆必須是物件 { op, ...旗標 }");
+  const { op, ...flags } = entry;
+  if (!BATCH_COMMANDS.includes(op)) fail("INVALID_COMMAND", `op 必須是 ${BATCH_COMMANDS.join("、")} 之一（收到 ${JSON.stringify(op)}）`);
+  const values = {};
+  for (const [key, raw] of Object.entries(flags)) {
+    const option = BATCH_FLAGS[key];
+    if (!option || NOT_IN_BATCH.has(key)) fail("INVALID_COMMAND", `不支援欄位：${key}`);
+    const ref = (value) => {
+      const match = BATCH_REF.exec(value);
+      if (!match) return value;
+      const target = Number(match[1]);
+      if (target >= index) fail("INVALID_COMMAND", `${key}：${value} 只能指向前面的指令`);
+      const id = results[target]?.id;
+      if (typeof id !== "string") fail("INVALID_COMMAND", `${key}：第 ${target} 筆沒有回傳 id`);
+      return id;
+    };
+    if (option.type === "boolean") {
+      if (typeof raw !== "boolean") fail("INVALID_COMMAND", `${key} 必須是 true／false`);
+      values[key] = raw;
+    } else if (option.multiple) {
+      const list = Array.isArray(raw) ? raw : [raw];
+      if (!list.every((value) => typeof value === "string")) fail("INVALID_COMMAND", `${key} 必須是字串或字串陣列`);
+      values[key] = list.map(ref);
+    } else {
+      if (typeof raw !== "string" && typeof raw !== "number") fail("INVALID_COMMAND", `${key} 必須是字串`);
+      values[key] = ref(String(raw));
+    }
+  }
+  // The panel's acceptance button is Hannah's; a batch file must not carry what the panel-only hook keeps off the command line.
+  if (values.via === "panel") fail("INVALID_COMMAND", "面板驗收只由面板按鈕寫入");
+  return { op, values };
+}
+/** All entries in one write, or none. Returns per-entry results; a failure carries `batchIndex`. */
+export function executeTaskBatch(root, entries, { batchId = randomUUID(), options = {} } = {}) {
+  if (!Array.isArray(entries) || !entries.length) fail("INVALID_COMMAND", "批次內容必須是非空陣列");
+  const state = readTask(root, validateTaskState);
+  const generate = (current) => transaction(root, "read", {}, options).generate(current);
+  const steps = entries.map((entry, index) => (current, now, results) => {
+    const { op, values } = batchValues(entry, index, results);
+    const built = flagCommand(op, values, current, forkFlagEnvelope);
+    const tx = transaction(root, built.operation, { commandId: `${batchId}:${index}`, expectedRevision: current.revision, actor: built.actor, data: built.data }, options);
+    return { command: built.operation, actor: built.actor, requestHash: tx.requestHash, result: tx.apply(current, now) };
+  });
+  const batchHash = createHash("sha256").update(JSON.stringify(canonical(entries))).digest("hex");
+  return commitTaskBatch(root, { batchId, batchHash, expectedRevision: state.revision, steps, generate, validate: validateTaskState, fault: options.fault });
+}
+const BATCH_COMMAND = Object.freeze({
+  batch({ root, values }) {
+    if (!values.file) fail("INVALID_COMMAND", "用法：task batch --file <ops.json|->（內容是 [{\"op\":\"item add\", ...旗標}, ...]）");
+    let entries;
+    try { entries = JSON.parse(fs.readFileSync(values.file === "-" ? 0 : values.file, "utf8")); }
+    catch (error) { fail("INVALID_COMMAND", `批次內容不是 JSON：${error.message}`); }
+    if (!Array.isArray(entries)) fail("INVALID_COMMAND", "批次內容必須是陣列");
+    for (const entry of entries) if (entry?.op === "question ask") for (const warning of wordingWarnings({ text: entry.text, options: [entry.option ?? []].flat() })) console.error(`提醒（照樣登記）：${warning}`);
+    let outcome;
+    try { outcome = executeTaskBatch(root, entries, values.id ? { batchId: values.id } : {}); }
+    catch (error) {
+      if (error.batchIndex === undefined) throw error;
+      console.log(JSON.stringify({ ok: false, written: 0, failed: { index: error.batchIndex, op: entries[error.batchIndex]?.op, code: error.code ?? "ERROR", message: error.message, ...(error.errors ? { errors: error.errors } : {}) },
+        notRun: entries.length - error.batchIndex - 1, note: "整批沒有寫入；修正這一筆後重送整批" }));
+      return 1;
+    }
+    for (const entry of entries) if (["item add", "item update", "run start"].includes(entry.op)) codeReminder(root, { title: entry.title, nextAction: entry.next, label: entry.label, group: entry["group-title"] });
+    console.log(JSON.stringify({ ok: true, written: entries.length, revision: outcome.revision, ids: outcome.results.map((result) => result?.id ?? null), ...(outcome.replay ? { replay: true } : {}), ...(outcome.viewErrors.length ? { viewErrors: outcome.viewErrors } : {}) }));
+    return outcome.viewErrors.length ? 2 : 0;
+  },
+});
 // The same path coreTaskMain takes for a flag command, for the commands below that first decide whether to write at all.
 async function runFlagCommand(root, operation, values, execute) {
   const state = readTask(root);
@@ -540,7 +617,7 @@ function codeReminder(root, data) {
   } catch {}
 }
 export async function taskMain(args, options = {}) {
-  return coreTaskMain("task", args, { ...options, flagEnvelope: forkFlagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS, ...ARCHIVE_COMMANDS, ...STATUS_COMMANDS }, execute: async (root, command, envelope = {}) => {
+  return coreTaskMain("task", args, { ...options, flagEnvelope: forkFlagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...BATCH_COMMAND, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS, ...ARCHIVE_COMMANDS, ...STATUS_COMMANDS }, execute: async (root, command, envelope = {}) => {
     const quota = (command === "run launch" || (command === "run start" && envelope.data?.launch)) && !args.includes("--over-quota") ? tightQuota() : null;
     if (quota) fail("QUOTA_TIGHT", quotaRefusal(quota, "--over-quota"));
     const result = command === "run launch"

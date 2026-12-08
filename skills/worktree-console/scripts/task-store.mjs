@@ -187,6 +187,42 @@ export function commitTask(root, transaction) {
   const release = lock(root, transaction.fault);
   try { return commitLocked(root, transaction); } finally { release(); }
 }
+/**
+ * Many commands in one write: each step still records its own event and revision (the timeline and staleness read
+ * per-command events), but the snapshot is written once, so a failing step leaves nothing behind. A thrown error
+ * carries `batchIndex`. A resent batch (same batchId) replays when its hash matches.
+ */
+export function commitTaskBatch(root, { batchId, batchHash, expectedRevision, steps, fault = () => {}, generate, validate = validateTaskState }) {
+  if (typeof batchId !== "string" || !batchId.trim()) fail("COMMAND_ID", "必須提供 batchId");
+  const release = lock(root, fault);
+  try {
+    const old = readTask(root, validate);
+    const recorded = old.events.filter((event) => event.batch?.id === batchId);
+    if (recorded.length) {
+      if (recorded[0].batch.hash !== batchHash) fail("COMMAND_ID_CONFLICT", "同一 batchId 不可用於不同指令清單");
+      return { results: recorded.map((event) => event.result), revision: recorded.at(-1).revision, replay: true, viewErrors: generate ? generate(old) : [] };
+    }
+    if (expectedRevision !== old.revision) fail("REVISION_CONFLICT", "revision 已改變，請重讀後重新判斷");
+    const next = structuredClone(old);
+    const now = new Date().toISOString();
+    const results = [];
+    steps.forEach((step, index) => {
+      try {
+        const { command, actor, requestHash, result } = step(next, now, results);
+        next.revision++;
+        next.events.push({ id: randomUUID(), revision: next.revision, entity: { type: "task", id: next.taskId }, actor, occurredAt: now, recordedAt: now,
+          commandId: `${batchId}:${index}`, command, requestHash, batch: { id: batchId, hash: batchHash, index, count: steps.length }, result });
+        checked(next, validate);
+        results.push(result);
+      } catch (error) { error.batchIndex = index; throw error; }
+    });
+    next.updatedAt = now;
+    atomicWrite(taskPath(root, `.console/previous-${old.revision}.json`), JSON.stringify(old, null, 2) + "\n", fault);
+    atomicWrite(taskPath(root, "task-state.json"), JSON.stringify(next, null, 2) + "\n", fault);
+    pruneBackups(root, old.revision);
+    return { results, revision: next.revision, replay: false, viewErrors: generate ? generate(next) : [] };
+  } finally { release(); }
+}
 export function withTaskLock(root, action, validate = validateTaskState) {
   const release = lock(root);
   try { return action(readTask(root, validate), (transaction) => commitLocked(root, { validate, ...transaction })); } finally { release(); }
