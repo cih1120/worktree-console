@@ -65,7 +65,7 @@ test("presenceTrigger 只認整則就是開關字（去頭尾空白、可帶句�
 test("離座規則一行講清楚：不報狀況、題目卡寫建議、工作照跑、不是授權", () => {
   const line = awayRules({ away: true, since: "2026-11-29T01:00:00Z", noHandoff: false });
   assert.doesNotMatch(line, /\n/);
-  assert.match(line, /不主動貼狀況或回報給她.*題目卡並寫建議.*工作照跑。離座不是授權：推送、部署、合併、改設定仍等她明確點頭。她打「回座」才恢復。/);
+  assert.match(line, /不主動貼狀況或回報給她.*題目卡並寫建議.*工作照跑。.*攢 10 分鐘合併.*notify --urgent.*立刻送.*。離座不是授權：推送、部署、合併、改設定仍等她明確點頭。她打「回座」才恢復。/);
   assert.match(awayRules({ away: true, since: null, noHandoff: true }), /自 不明.*不開接班對話/);
 });
 

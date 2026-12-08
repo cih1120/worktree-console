@@ -99,8 +99,8 @@ async function exitFlushed(code) {
 if (command === "hannah") await exitFlushed(presenceMain(rest));
 if (command === "notify") {
   let parsed;
-  try { parsed = parseArgs({ args: rest, strict: true, options: { dir: { type: "string" }, line: { type: "string" }, text: { type: "string" }, report: { type: "string" }, id: { type: "string" } } }); }
-  catch (error) { console.log(`用法：console.mjs notify --dir <任務資料夾> --line <工作線> --text <訊息> [--report <路徑>] [--id <訊息 id>]（${error.message}）`); process.exit(1); }
+  try { parsed = parseArgs({ args: rest, strict: true, options: { dir: { type: "string" }, line: { type: "string" }, text: { type: "string" }, report: { type: "string" }, id: { type: "string" }, urgent: { type: "boolean" } } }); }
+  catch (error) { console.log(`用法：console.mjs notify --dir <任務資料夾> --line <工作線> --text <訊息> [--report <路徑>] [--id <訊息 id>] [--urgent]（${error.message}）`); process.exit(1); }
   await exitFlushed((await import("./task-inbox.mjs")).notify(parsed.values));
 }
 if (command === "task-upgrade") process.exit((await import("./task-upgrade.mjs")).taskUpgradeMain(rest));

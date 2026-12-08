@@ -1118,6 +1118,44 @@ test("the watcher holds worker reports while its own commander pane is busy, in 
   assert.deepEqual(pending(), []);
 });
 
+test("while Hannah is away the watcher holds routine reports for one batch and hands over at once when one is urgent or the oldest has waited out the interval", (t) => {
+  const f = fixture(t);
+  const w = world(f, { consoleSkill: true });
+  const inbox = path.join(f.taskA, ".console", "inbox");
+  fs.mkdirSync(inbox, { recursive: true });
+  fs.mkdirSync(f.env.WORKTREE_CONSOLE_HOME, { recursive: true });
+  fs.writeFileSync(path.join(f.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: true, since: "2026-12-08T05:00:00Z" }));
+  const write = (id, text, createdAt, extra = {}) => fs.writeFileSync(path.join(inbox, `${id}.json`), JSON.stringify({ id, line: "deploy", text, report: null, createdAt, delivered: null, ...extra }));
+  const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const handed = (result) => result.stdout.split("\n").filter((line) => line.startsWith("[收件匣]"));
+  // Every run starts with the commander's pane stopped (done), so only the away rule can hold a report.
+  const watch = (env = {}) => {
+    fs.writeFileSync(w.stateFile, JSON.stringify(w.state));
+    return w.run(path.join(scripts, "watch.mjs"), [], { timeout: 20000, env: { ...f.env, ...env } });
+  };
+
+  write("a", "第一則", ago(3));
+  write("b", "第二則", ago(1));
+  const held = watch();
+  assert.equal(held.status, 0, held.stdout + held.stderr);
+  assert.deepEqual(handed(held), []);
+
+  write("c", "CI 紅了", ago(0), { urgent: true });
+  const urgent = watch();
+  assert.deepEqual(handed(urgent), ["[收件匣] [deploy] 第一則", "[收件匣] [deploy] 第二則", "[收件匣] [deploy] CI 紅了"]);
+  assert.match(urgent.stdout, /^\[離座彙整\] 3 則/m);
+
+  write("d", "第四則", ago(2));
+  assert.deepEqual(handed(watch({ WATCH_AWAY_DIGEST_MS: String(60 * 60_000) })), []);
+  assert.deepEqual(handed(watch({ WATCH_AWAY_DIGEST_MS: String(60_000) })), ["[收件匣] [deploy] 第四則"]);
+
+  write("e", "回座後", ago(0));
+  fs.writeFileSync(path.join(f.env.WORKTREE_CONSOLE_HOME, "presence.json"), JSON.stringify({ away: false }));
+  const back = watch();
+  assert.deepEqual(handed(back), ["[收件匣] [deploy] 回座後"]);
+  assert.doesNotMatch(back.stdout, /離座彙整/);
+});
+
 // A reboot empties TMPDIR: no receipt survives, the handoff docs and task-state.json do.
 function afterReboot(t) {
   const f = fixture(t);

@@ -56,7 +56,7 @@ export const NOT_AUTHORIZATION = "離座不是授權：推送、部署、合併�
 
 /** The rules a session works by while she is away, as one context line. */
 export function awayRules(presence) {
-  return `（中控台自動提醒，不是使用者的新指令）Hannah 離座中（自 ${sinceLabel(presence.since)}）：不主動貼狀況或回報給她（她親口要的照給）；要她決定的事登記成題目卡並寫建議（總指揮用 task question ask，選單會被擋），不必等她的建議就照做，工作照跑${presence.noHandoff ? "（她要求不交接：自動交棒只寫說明、不開接班對話）" : ""}。${NOT_AUTHORIZATION}她打「回座」才恢復。`;
+  return `（中控台自動提醒，不是使用者的新指令）Hannah 離座中（自 ${sinceLabel(presence.since)}）：不主動貼狀況或回報給她（她親口要的照給）；要她決定的事登記成題目卡並寫建議（總指揮用 task question ask，選單會被擋），不必等她的建議就照做，工作照跑${presence.noHandoff ? "（她要求不交接：自動交棒只寫說明、不開接班對話）" : ""}。總指揮的 watcher 把 worker 一般回報攢 10 分鐘合併成一則［離座彙整］，急件（notify --urgent、run 異常）與分頁卡住立刻送；收到就一次處理完再掛回 watcher。${NOT_AUTHORIZATION}她打「回座」才恢復。`;
 }
 
 export function presenceMain(args, options = {}) {
