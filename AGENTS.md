@@ -158,6 +158,11 @@ are English.
 - 舊一輪讓位：`task item supersede`（預覽／`--yes`）與 `--continues`；併入只看 `status:review`＋待決的 `review.reportId`，有在跑 run 的一律搬過去，其餘搬過去；併入＝取消並記 `merged`，絕不算 Hannah 驗收。外派狀態：`run launch` 拒絕沒帶 runner 的 run（`LAUNCH_REQUIRED`）；`runLiveness` 只看 run 欄位、執行者本人在 `observedAt ?? startedAt` 之後的事件與 pane 是否還在，面板寫外派中／無分頁／查不到。名稱只有一張表：筆記 README 的「## 名稱對照」（`task-names.mjs`），顯示成「名稱（代號）」，表外的 `!123`／`ABC-123` 只在寫入時提醒。測試在 `test/task-supersede.test.mjs`、`test/task-runs-liveness.test.mjs`、`test/task-names.test.mjs`。
 - watcher 逾時時 `watchVerdict`（`watch-rearm.mjs`）判定能否停：執行分頁已不在、或分頁上 agent session 的狀態＋起始時間與上一次逾時相同（沒有 agent 的 runner 分頁與總指揮自己的分頁只看在不在；讀不到任務時不覆寫）（存在 scope 的 `watch-runs.json`）的 run 不算在動，列進 idle-stop 要求當輪 abort／submit；只等 Hannah 驗收的回報不擋停止。測試在 `test/watch-rearm.test.mjs`。
 
+## Batch writes and cited sources (fork)
+
+- `console.mjs task batch --file <ops.json|-> [--id]`（2026-12-08 Hannah「面板一次寫多筆」）：內容是 `[{op, ...旗標}]`，每筆用單筆指令同一條旗標路徑（`flagCommand`）組資料；`task-store.mjs` 的 `commitTaskBatch` 在同一把鎖內依序套用、每筆各記一個事件與 revision（時間線、過時判斷、handoff-doc 都讀逐筆事件），每筆後驗證，最後只寫一次正本；任一筆失敗整批不寫，輸出指出第幾筆與 code。`"$N"` 代表第 N 筆建立的 id；同 `--id` 重送比對清單雜湊後 replay。只收 `BATCH_COMMANDS`（一般紀錄寫入）；預覽、`run launch`、`claim reconcile`、交棒仍單筆，`via: panel` 拒收（面板驗收只能由按鈕寫）。單筆寫入原本就只印一行短 JSON，沒改。
+- `--source-ref [<session>:]<last|last-N|~片段|uuid>`（`hannah-source.mjs`，2026-12-08「原話改用引用」）取代 `--source`：從 `CLAUDE_PROJECTS_DIR`／封存 transcripts 讀 Hannah 打的訊息（origin human、非 sidechain／meta／system、非 `<` 開頭自動訊息、非中控台轉送，規則同 claude-personal `hannah-words.py`）或她的選單回答（`toolUseResult.answers`），全文存進 sourceRef，輸出只回前 40 字；uuid 指到其他列回 `SOURCE_NOT_HUMAN`。session 省略用 `CLAUDE_CODE_SESSION_ID`。測試在 `test/task-batch.test.mjs`、`test/hannah-source.test.mjs`。
+
 ## Task CLI help and lock (fork)
 
 - `console.mjs task --help`（或 `task help`、任一 `task …` 帶 `-h`）在找任務之前印 `task-help.mjs` 的指令表，未綁定也可用。

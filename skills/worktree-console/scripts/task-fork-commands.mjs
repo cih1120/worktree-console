@@ -14,7 +14,7 @@ import { cardRefusal } from "./question-card.mjs";
 // Fork-only typed commands for the owner-facing records; the core command set stays untouched.
 export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "question withdraw", "report withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
 export const FORK_FLAG_OPTIONS = Object.freeze({
-  "over-quota": { type: "boolean" },
+  "over-quota": { type: "boolean" }, "source-ref": { type: "string" },
   notes: { type: "string" }, header: { type: "boolean" },
   label: { type: "string" }, executor: { type: "string" }, mode: { type: "string" }, recommend: { type: "string" }, text: { type: "string" },
   answer: { type: "string" }, at: { type: "string" }, expires: { type: "string" }, worktree: { type: "string" }, line: { type: "string" }, scope: { type: "string" },

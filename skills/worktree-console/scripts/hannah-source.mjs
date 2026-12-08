@@ -1,0 +1,124 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fail } from "./task-store.mjs";
+
+// The relays and automated prompts hannah-words.py drops: they sit in a human turn but are not her words.
+const RELAY = /^(（中控台|（總指揮|總指揮(代答| v\d)|接手交棒：|Commander\b|\[commander|You are a worker|\[[\w一-鿿-]+\] )/i;
+const SESSION = /^[0-9a-f][0-9a-f-]{7,}$/i;
+const ECHO_CHARS = 40;
+
+export const SOURCE_REF_COMMANDS = Object.freeze(["decision record", "authorization record", "question ask", "item add", "run start"]);
+export const SOURCE_REF_USAGE = "--source-ref [<session>:]<last|last-N|~片段|訊息 uuid>（session 省略＝本 session）";
+
+function parseRef(ref) {
+  if (typeof ref !== "string" || !ref.trim()) fail("SOURCE_REF", `用法：${SOURCE_REF_USAGE}`);
+  const colon = ref.indexOf(":");
+  const head = colon > 0 ? ref.slice(0, colon) : "";
+  return SESSION.test(head) ? { session: head, selector: ref.slice(colon + 1) } : { session: null, selector: ref };
+}
+function transcriptFiles(session, env) {
+  const projects = env.CLAUDE_PROJECTS_DIR || path.join(os.homedir(), ".claude", "projects");
+  const archive = path.join(env.WORKTREE_CONSOLE_LOG_DIR || path.join(os.homedir(), ".worktree-console"), "transcripts");
+  const found = new Map();
+  const consider = (dir) => {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const name of names.filter((entry) => entry.endsWith(".jsonl") && entry.startsWith(session))) {
+      const file = path.join(dir, name), id = name.slice(0, -6);
+      if (!found.has(id) || fs.statSync(file).size > fs.statSync(found.get(id)).size) found.set(id, file);
+    }
+  };
+  let projectDirs = [];
+  try { projectDirs = fs.readdirSync(projects).map((name) => path.join(projects, name)); } catch {}
+  for (const dir of [...projectDirs, archive]) consider(dir);
+  if (!found.size) fail("SOURCE_REF", `找不到 session ${session} 的 transcript`);
+  if (found.size > 1) fail("SOURCE_REF", `session 前綴 ${session} 對到多個：${[...found.keys()].map((id) => id.slice(0, 12)).join("、")}`);
+  const [[id, file]] = found;
+  return { id, file };
+}
+const typedText = (content) => (Array.isArray(content) ? content.filter((block) => block?.type === "text").map((block) => block.text ?? "").join("\n") : content ?? "").trim();
+function menuText(entry) {
+  const result = entry.toolUseResult;
+  if (!result || typeof result !== "object" || !Array.isArray(result.questions) || !result.answers || typeof result.answers !== "object") return null;
+  const rows = result.questions.filter((question) => typeof result.answers[question.question] === "string")
+    .map((question) => `${question.header ? `${question.header}：` : ""}${result.answers[question.question]}`);
+  return rows.length ? rows.join("；") : null;
+}
+/** Why a transcript row is not Hannah's own words, or null when it is (her typed message or her menu answer). */
+function refusal(entry) {
+  if (entry.type !== "user") return "不是使用者訊息";
+  if (entry.isSidechain) return "子代理的訊息";
+  if (menuText(entry)) return null;
+  const content = entry.message?.content;
+  if (Array.isArray(content) && content.some((block) => block?.type === "tool_result")) return "工具結果";
+  if (entry.isMeta || entry.promptSource === "system" || entry.origin?.kind !== "human") return "系統或背景通知";
+  const text = typedText(content);
+  if (!text) return "空訊息";
+  if (text.startsWith("<") && !text.startsWith("<pasted_content")) return "自動訊息（task-notification 或指令）";
+  if (RELAY.test(text)) return "中控台或總指揮轉送";
+  return null;
+}
+function readRows(file) {
+  const rows = [];
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.includes('"user"')) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry.type !== "user" || typeof entry.uuid !== "string") continue;
+    rows.push(entry);
+  }
+  return rows;
+}
+const clock = (iso) => {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "時間不明";
+  const two = (n) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+};
+
+/**
+ * Hannah's verbatim words a reference points at, for a record's sourceRef. Only her typed messages and her menu answers
+ * qualify; a uuid naming anything else is refused with the reason. Returns { sourceRef, echo } (echo: the first 40 characters).
+ */
+export function resolveSourceRef(ref, env = process.env) {
+  const { session: given, selector } = parseRef(ref);
+  const session = given ?? env.CLAUDE_CODE_SESSION_ID;
+  if (!session) fail("SOURCE_REF", `沒有本 session id（CLAUDE_CODE_SESSION_ID）；請寫成 <session>:<選擇>。${SOURCE_REF_USAGE}`);
+  const { id, file } = transcriptFiles(session, env);
+  const rows = readRows(file);
+  const words = rows.filter((entry) => !refusal(entry)).map((entry) => ({ entry, menu: Boolean(menuText(entry)), text: menuText(entry) ?? typedText(entry.message?.content) }));
+  let chosen;
+  const last = /^last(?:-(\d+))?$/.exec(selector);
+  if (last) {
+    chosen = words.at(-1 - Number(last[1] ?? 0));
+    if (!chosen) fail("SOURCE_REF", `session ${id.slice(0, 8)} 沒有那麼多則 Hannah 的訊息（共 ${words.length} 則）`);
+  } else if (selector.startsWith("~")) {
+    const snippet = selector.slice(1);
+    if ([...snippet.trim()].length < 2) fail("SOURCE_REF", "~ 後面至少要 2 個字");
+    chosen = words.findLast((word) => word.text.includes(snippet));
+    if (!chosen) fail("SOURCE_REF", `session ${id.slice(0, 8)} 裡 Hannah 的訊息沒有「${snippet}」`);
+  } else if (SESSION.test(selector)) {
+    const matches = rows.filter((entry) => entry.uuid.startsWith(selector));
+    if (!matches.length) fail("SOURCE_REF", `session ${id.slice(0, 8)} 沒有訊息 ${selector}`);
+    if (matches.length > 1) fail("SOURCE_REF", `訊息前綴 ${selector} 對到多則`);
+    const why = refusal(matches[0]);
+    if (why) fail("SOURCE_NOT_HUMAN", `訊息 ${selector} 不是 Hannah 的原話（${why}），不能當出處`);
+    chosen = words.find((word) => word.entry === matches[0]);
+  } else fail("SOURCE_REF", `看不懂的選擇「${selector}」；${SOURCE_REF_USAGE}`);
+  const chars = [...chosen.text];
+  return {
+    sourceRef: `Hannah ${clock(chosen.entry.timestamp)} ${chosen.menu ? "選單" : "原話"}（${id.slice(0, 8)}/${chosen.entry.uuid.slice(0, 8)}）：「${chosen.text}」`,
+    echo: chars.slice(0, ECHO_CHARS).join("") + (chars.length > ECHO_CHARS ? "…" : ""),
+  };
+}
+/** Flag values with `source-ref` replaced by the resolved `source`; `echo` is set when a reference was resolved. */
+export function withSourceRef(operation, values, env = process.env) {
+  const ref = values["source-ref"];
+  if (ref === undefined) return { values };
+  if (!SOURCE_REF_COMMANDS.includes(operation)) fail("INVALID_COMMAND", `--source-ref 只用在 ${SOURCE_REF_COMMANDS.join("、")}`);
+  if (values.source !== undefined) fail("INVALID_COMMAND", "--source 與 --source-ref 只能擇一");
+  const { sourceRef, echo } = resolveSourceRef(ref, env);
+  const { "source-ref": _, ...rest } = values;
+  return { values: { ...rest, source: sourceRef }, echo };
+}

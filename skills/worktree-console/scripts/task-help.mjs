@@ -33,6 +33,8 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
   question answer --id <題> --answer <答案> | question withdraw --id <題> --reason <為什麼不問了>
   decision record --text <決定> --source <出處> [--supersedes <id>]
   authorization record --text <內容> --source <出處> [--expires <ISO 時間>] | authorization use|authorization revoke --id <id>
+  --source-ref [<session>:]<last|last-N|~片段|訊息 uuid> 代替 --source（decision／authorization record、question ask、item add、run start）：
+    從 transcript 抓 Hannah 原話或選單回答全文存進出處，輸出只回 "source":"前 40 字"；工具結果、通知、中控台轉送、子代理會被拒（SOURCE_NOT_HUMAN）
   outward settle --id <id> (--item|--report|--authorization <id>|--none <理由>)
 一次寫多筆（fork）
   batch --file <ops.json|-> [--id <批次 id>]：內容是 [{"op":"item add","parent":"g1","title":"…",…}, …]，鍵就是上面的旗標名（去掉 --）

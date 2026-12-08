@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { randomUUID, createHash } from "node:crypto";
 import { coreTaskMain, flagCommand, CORE_FLAG_OPTIONS } from "./task-core-cli.mjs";
 import { wordingWarnings } from "./question-wording.mjs";
+import { withSourceRef } from "./hannah-source.mjs";
 import { DIGEST_COMMANDS } from "./task-digest.mjs";
 import { OUTWARD_COMMANDS } from "./task-outward.mjs";
 import { RECONCILE_COMMANDS } from "./task-reconcile.mjs";
@@ -504,18 +505,27 @@ export function batchValues(entry, index, results = []) {
   return { op, values };
 }
 /** All entries in one write, or none. Returns per-entry results; a failure carries `batchIndex`. */
-export function executeTaskBatch(root, entries, { batchId = randomUUID(), options = {} } = {}) {
+export function executeTaskBatch(root, entries, { batchId = randomUUID(), options = {}, env = process.env } = {}) {
   if (!Array.isArray(entries) || !entries.length) fail("INVALID_COMMAND", "批次內容必須是非空陣列");
+  const echoes = [];
+  const resolved = entries.map((entry, index) => {
+    if (entry?.["source-ref"] === undefined) return entry;
+    try {
+      const { values, echo } = withSourceRef(entry.op, entry, env);
+      echoes.push({ index, source: echo });
+      return values;
+    } catch (error) { error.batchIndex = index; throw error; }
+  });
   const state = readTask(root, validateTaskState);
   const generate = (current) => transaction(root, "read", {}, options).generate(current);
-  const steps = entries.map((entry, index) => (current, now, results) => {
+  const steps = resolved.map((entry, index) => (current, now, results) => {
     const { op, values } = batchValues(entry, index, results);
     const built = flagCommand(op, values, current, forkFlagEnvelope);
     const tx = transaction(root, built.operation, { commandId: `${batchId}:${index}`, expectedRevision: current.revision, actor: built.actor, data: built.data }, options);
     return { command: built.operation, actor: built.actor, requestHash: tx.requestHash, result: tx.apply(current, now) };
   });
   const batchHash = createHash("sha256").update(JSON.stringify(canonical(entries))).digest("hex");
-  return commitTaskBatch(root, { batchId, batchHash, expectedRevision: state.revision, steps, generate, validate: validateTaskState, fault: options.fault });
+  return { ...commitTaskBatch(root, { batchId, batchHash, expectedRevision: state.revision, steps, generate, validate: validateTaskState, fault: options.fault }), echoes };
 }
 const BATCH_COMMAND = Object.freeze({
   batch({ root, values }) {
@@ -534,7 +544,7 @@ const BATCH_COMMAND = Object.freeze({
       return 1;
     }
     for (const entry of entries) if (["item add", "item update", "run start"].includes(entry.op)) codeReminder(root, { title: entry.title, nextAction: entry.next, label: entry.label, group: entry["group-title"] });
-    console.log(JSON.stringify({ ok: true, written: entries.length, revision: outcome.revision, ids: outcome.results.map((result) => result?.id ?? null), ...(outcome.replay ? { replay: true } : {}), ...(outcome.viewErrors.length ? { viewErrors: outcome.viewErrors } : {}) }));
+    console.log(JSON.stringify({ ok: true, written: entries.length, revision: outcome.revision, ids: outcome.results.map((result) => result?.id ?? null), ...(outcome.echoes.length ? { sources: outcome.echoes } : {}), ...(outcome.replay ? { replay: true } : {}), ...(outcome.viewErrors.length ? { viewErrors: outcome.viewErrors } : {}) }));
     return outcome.viewErrors.length ? 2 : 0;
   },
 });
@@ -617,13 +627,20 @@ function codeReminder(root, data) {
   } catch {}
 }
 export async function taskMain(args, options = {}) {
-  return coreTaskMain("task", args, { ...options, flagEnvelope: forkFlagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...BATCH_COMMAND, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS, ...ARCHIVE_COMMANDS, ...STATUS_COMMANDS }, execute: async (root, command, envelope = {}) => {
+  let echo;
+  const flagEnvelope = (operation, values, state) => {
+    const resolved = withSourceRef(operation, values);
+    echo = resolved.echo;
+    return forkFlagEnvelope(operation, resolved.values, state);
+  };
+  return coreTaskMain("task", args, { ...options, flagEnvelope, flagOptions: FORK_FLAG_OPTIONS, extraCommands: { ...DIGEST_COMMANDS, ...BATCH_COMMAND, ...PREVIEW_COMMANDS, ...RECONCILE_COMMANDS, ...OUTWARD_COMMANDS, ...ARCHIVE_COMMANDS, ...STATUS_COMMANDS }, execute: async (root, command, envelope = {}) => {
     const quota = (command === "run launch" || (command === "run start" && envelope.data?.launch)) && !args.includes("--over-quota") ? tightQuota() : null;
     if (quota) fail("QUOTA_TIGHT", quotaRefusal(quota, "--over-quota"));
     const result = command === "run launch"
       ? { result: await launchTaskRun(root, envelope.data.id, taskRunHost(root)), revision: readTask(root, validateTaskState).revision, viewErrors: [] }
       : executeTaskCommand(root, command, envelope);
     if (["item add", "item update", "run start"].includes(command)) codeReminder(root, envelope.data);
+    if (echo !== undefined) result.source = echo;
     if (command === "run start" && envelope.data?.launch) {
       result.launch = await launchTaskRun(root, result.result.id, taskRunHost(root));
       result.revision = readTask(root, validateTaskState).revision;
