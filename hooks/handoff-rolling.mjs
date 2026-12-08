@@ -55,14 +55,16 @@ export function latestHandoff(folder) {
   return { file: rolling, kind: "rolling", at: rollingAt };
 }
 
+// Task notifications and console relays arrive as prompts or queued text too; they start with a tag or the relay mark.
+const typed = (text) => text && !text.startsWith("<") && !text.startsWith("（中控台");
 // What Hannah last typed: a prompt, or text queued while the session was busy (recorded as a queue-operation, not a user entry).
 function lastWords(entries) {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (e.type === "queue-operation" && e.operation === "enqueue" && typeof e.content === "string" && e.content.trim()) return e.content.trim();
+    if (e.type === "queue-operation" && e.operation === "enqueue" && typeof e.content === "string" && typed(e.content.trim())) return e.content.trim();
     if (realPrompt(e) && !e.isMeta) {
       const text = textOf(e.message?.content).trim();
-      if (text && !text.startsWith("<") && !text.startsWith("（中控台")) return text;
+      if (typed(text)) return text;
     }
   }
   return null;
