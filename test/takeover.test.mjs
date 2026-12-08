@@ -370,3 +370,25 @@ test("a worker chain's claim is left to its own lapse, not voided by the takeove
   assert.equal(stateOf(f).claims[0].phase, "unknown");
   assert.match(result.stdout, /- 未確認交棒：1 筆；.*worker:a 第 3 代/);
 });
+// 2026-12-08 context audit: takeovers cost 35–95k tokens; the card replaces commander.md, `console.mjs prompt` and the start-up steps.
+test("takeover prints the commander card with real paths, small enough to replace the start-up reads", (t) => {
+  const f = fixture(t);
+  const result = f.run(); success(result);
+  const start = result.stdout.indexOf("# 綁定任務的總指揮（接手卡）");
+  const end = result.stdout.indexOf("給 Hannah 的第一則");
+  assert.ok(start >= 0 && end > start, result.stdout);
+  const card = result.stdout.slice(start, end);
+  assert.ok(card.length <= 3000, `card ${card.length} chars`);
+  assert.ok(result.stdout.length <= 5000, `takeover ${result.stdout.length} chars`);
+  assert.doesNotMatch(card, /<base>|<任務>/);
+  assert.ok(card.includes(`${path.join(root, "skills/worktree-console/scripts/watch.mjs")} --takeover`), card);
+  assert.ok(card.includes(`task status --dir ${f.task}`), card);
+  assert.ok(card.includes(`用到才讀（都在 \`${path.join(root, "skills/worktree-console/references")}/\`）`), card);
+  assert.match(card, /\| `herdr\.md` \|/);
+  assert.doesNotMatch(card, /自訂中控台規則/);
+  fs.mkdirSync(f.env.WORKTREE_CONSOLE_HOME, { recursive: true });
+  fs.writeFileSync(path.join(f.env.WORKTREE_CONSOLE_HOME, "prompt.md"), "# 我的中控台\n\n## 中控台\n\n每輪先看部署頁。\n\n## 需求訪談\n\n開票前先問。\n");
+  const custom = f.run().stdout;
+  assert.match(custom, /自訂中控台規則（prompt\.md〈中控台〉）：\n每輪先看部署頁。\n/);
+  assert.doesNotMatch(custom, /開票前先問/);
+});

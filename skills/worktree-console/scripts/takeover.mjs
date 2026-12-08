@@ -13,7 +13,7 @@ import { holdFile, readTask, withTaskLock } from "./task-store.mjs";
 import { staleItems, staleSummary } from "./task-staleness.mjs";
 import { pendingClaim, unsettledClaims } from "./task-claims.mjs";
 import { claimQuestion, isSuccessorHere, settleCommanderClaims, settling } from "./task-handoff.mjs";
-import { adoptConsole, consoleHome } from "./lib.mjs";
+import { adoptConsole, consoleHome, promptFile } from "./lib.mjs";
 import { loadFocus, modsActive, modsActiveIn, pollSeen } from "./focus.mjs";
 import { transcriptOf } from "./cache-idle.mjs";
 import { readPresence } from "./presence.mjs";
@@ -180,6 +180,18 @@ async function panelRow(env, pane, session, verified) {
   return `要你做：${verified ? "載入 worktree-console skill 讓面板開始輪詢（本 session 不是最新一代的接手紀錄，無法自動登記）" : "先讓身分核對通過（console.mjs identity --sync）"}，幾秒後重跑 takeover 確認`;
 }
 
+/**
+ * The commander card: `references/commander.md` with this install's paths and the task filled in, plus the custom prompt's
+ * 〈中控台〉 rules when there are any. It stands in for commander.md, `console.mjs prompt` and the start-up steps it names.
+ */
+export function commanderCard(task) {
+  const base = path.dirname(scripts);
+  const card = fs.readFileSync(path.join(base, "references", "commander.md"), "utf8").replaceAll("<base>", base).replaceAll("<任務>", quote(task)).trim();
+  const { file, custom } = promptFile();
+  const rules = custom ? /^## 中控台\s*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(fs.readFileSync(file, "utf8"))?.[1].trim() : "";
+  return rules ? `${card}\n\n自訂中控台規則（prompt.md〈中控台〉）：\n${rules}` : card;
+}
+
 export async function takeover({ dir, notes, name, launch = false, locate: locating = false }, env = process.env) {
   if (locating) return locate(env);
   if (env.HERDR_ENV !== "1" || !env.HERDR_PANE_ID || !path.isAbsolute(env.HERDR_SOCKET_PATH || "")) {
@@ -319,6 +331,7 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
     });
   }
   if (forHannah.length) console.log(["請 Hannah 做（只有她能打，不算進 status）：", ...forHannah].join("\n"));
+  if (task && !launch) console.log(`\n${commanderCard(task)}\n`);
   // 範本 D: the first message to Hannah after a takeover starts with these lines as printed, then the 「狀況」 view, which waits
   // for her 「回座」 while she is away.
   const away = readPresence(env).away;

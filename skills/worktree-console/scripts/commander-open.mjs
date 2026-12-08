@@ -51,10 +51,9 @@ export function openGenerations(snapshot, name) {
 
 export function takeoverText(task, tabName, notes, handoff) {
   const script = quote(CONSOLE_SCRIPT);
-  const digest = `node ${script} task digest --dir ${quote(task)}`;
   const naming = notes ? `筆記資料夾是 ${notes}：照 Takeover 把 ${path.join(notes, "README.md")} 第 1 行改成你的分頁名「${tabName}」。` : "";
   const reading = handoff ? `接手前先讀交接文件 ${handoff}（${path.basename(handoff) === "handoff-rolling.md" ? "hook 每回合自動更新的滾動交接" : "上一任寫的正式交接"}，兩種裡較新的那份）。` : "";
-  return `${TAKEOVER_HEAD}你是 ${tabName}。你是這個任務的總指揮：${reading}載入 commander skill，照它的 Takeover 接手：${boundConsoleText(task, CONSOLE_SCRIPT)}掛 watcher 之前，先用 \`${digest}\` 讀任務現況。${naming}`;
+  return `${TAKEOVER_HEAD}你是 ${tabName}。你是這個任務的總指揮：${reading}載入 commander skill，照它的 Takeover 接手：${boundConsoleText(task, CONSOLE_SCRIPT)}${naming}`;
 }
 
 // README line 1 of a task's notes: 「home: <path>｜現任總指揮：<label>｜總指揮 v98（herdr wV:p6J，session …）」.

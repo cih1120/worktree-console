@@ -43,7 +43,7 @@ test("主說明：啟動時一定要讀 console.mjs prompt 印的檔案", () => 
   const skill = read("skills/worktree-console/SKILL.md");
   const start = skill.slice(skill.indexOf("## 硬需求與啟動"), skill.indexOf("## 主動回報"));
   assert.match(start, /`console\.mjs prompt`/);
-  assert.match(start, /每次啟動都要讀，不可略過/);
+  assert.match(start, /每次啟動都要讀，不可略過[^\n]*綁定任務的總指揮例外：接手卡已印出自訂的〈中控台〉規則/);
 });
 
 test("主說明：綁定任務的總指揮接手時第 5 步不貼看板，第一則回覆一屏內", () => {
@@ -58,7 +58,7 @@ test("主說明：依中控台種類指到該讀的檔案；說明裡點名的 m
   const dir = "skills/worktree-console";
   const skill = read(`${dir}/SKILL.md`);
   const kinds = skill.slice(skill.indexOf("## 你是哪一種中控台"), skill.indexOf("## 硬需求與啟動"));
-  assert.match(kinds, /\| 綁定任務的總指揮 \|[^\n]*references\/commander\.md/);
+  assert.match(kinds, /\| 綁定任務的總指揮 \|[^\n]*`console\.mjs takeover`[^\n]*references\/commander\.md`）取代〈硬需求與啟動〉第 1–3、5、7 步/);
   assert.match(kinds, /\| 丟票開工的中控台 \|[^\n]*references\/ticket-console\.md[^\n]*references\/herdr\.md/);
   assert.match(kinds, /以 commander skill 為準/);
   const files = fs.readdirSync(path.join(root, dir, "references")).filter((f) => f.endsWith(".md"));
