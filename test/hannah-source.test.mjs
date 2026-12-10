@@ -58,6 +58,29 @@ test("a message she sent mid-turn (a queued_command attachment) counts; a queued
   assert.equal(decide(task, "~批次也一起").status, 0);
 });
 
+test("the live transcript wins over a larger, older archive copy (the copy appends subagents and lags the watcher)", (t) => {
+  const task = withTranscript(t, [...ROWS, human("abcd9999-0000-4000-8000-000000000009", "關掉舊的 worker 不用問我", { timestamp: "2026-12-08T06:09:00.000Z" })]);
+  const archive = path.join(task.home, "wtc-log", "transcripts");
+  fs.mkdirSync(archive, { recursive: true });
+  const padding = { type: "user", uuid: "9999aaaa-0000-4000-8000-00000000000a", isSidechain: true, timestamp: "2026-12-08T06:00:30.000Z", message: { role: "user", content: "子代理".repeat(4000) } };
+  fs.writeFileSync(path.join(archive, `${SESSION}.jsonl`), [...ROWS, padding].map((row) => JSON.stringify(row)).join("\n") + "\n");
+  task.env = { ...task.env, WORKTREE_CONSOLE_LOG_DIR: path.join(task.home, "wtc-log") };
+  const result = decide(task, "last");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.source, "關掉舊的 worker 不用問我");
+  assert.equal(decide(task, "~關掉舊的 worker").status, 0);
+});
+
+test("the archive copy still answers once the live transcript is gone", (t) => {
+  const task = withTranscript(t);
+  const archive = path.join(task.home, "wtc-log", "transcripts");
+  fs.mkdirSync(archive, { recursive: true });
+  fs.renameSync(path.join(task.home, "projects", "-repo", `${SESSION}.jsonl`), path.join(archive, `${SESSION}.jsonl`));
+  task.env = { ...task.env, WORKTREE_CONSOLE_LOG_DIR: path.join(task.home, "wtc-log") };
+  const result = decide(task, "~再做引用");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test("~snippet finds her newest message containing it; an explicit session prefix works without the session variable", (t) => {
   const task = withTranscript(t);
   delete task.env.CLAUDE_CODE_SESSION_ID;
