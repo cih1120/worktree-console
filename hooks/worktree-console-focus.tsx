@@ -932,8 +932,26 @@ const countsText = () => {
   return !forkView() && refined() ? `工作中 ${count('執行中')} · 已回覆 ${count('回覆完畢')}` : `執行中 ${count('執行中')}  回覆完畢 ${count('回覆完畢')}`
 }
 
+// takeover cannot rename the Claude session it runs in; it leaves the title here and this pane's mod runs /rename once the turn ends.
+async function applyRename($: EngineInterface) {
+  const sid = sessionId || await $.session.id().catch(() => '')
+  if (!sid) return
+  const home = await $.env.get('WORKTREE_CONSOLE_HOME') || `${await $.env.get('HOME')}/.config/worktree-console`
+  const file = `${home}/renames/${sid}.json`
+  let request: { session?: unknown; title?: unknown }
+  try { request = JSON.parse(await $.fs.read(file)) } catch { return }
+  await $.fs.remove(file).catch(() => {})
+  if (request.session !== sid || typeof request.title !== 'string' || !request.title.trim()) return
+  await $.command.run({ command: 'rename', args: request.title }).catch((error: unknown) => $.ui.toast(`session 改名失敗，請打 /rename ${request.title}：${String(error)}`))
+}
+
 // The worktree-console focus band: polls `console.mjs focus`, draws the question on screen, the queue, the side pane and the counts.
 export const register: Register = on => {
+  on('turn.complete', async ($, e, next) => {
+    // Not awaited: a command run inside a hook the turn waits on is refused; it queues for when the session is idle.
+    if (!e.agentId) void applyRename($)
+    return next(e)
+  })
   on('session.start', async ($, e, next) => {
     bandKey = null
     paneKeys = []

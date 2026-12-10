@@ -56,7 +56,7 @@ const SESSIONS = [
 const STATS = '等待回應 3 | 等待授權 1 | 回覆完畢 1 | 執行中 1 | 封存 1 | 閒置 1'
 const keyOf = (tag: string) => `${tag}@1`
 
-type World = { focus: any; served?: any; sequence: string[]; submits?: string[]; showFails?: boolean; vanishesOnPick?: string; lost?: number; dropped?: string[]; calls: string[][]; toasts: string[]; shown: string[]; writes: Record<string, string>; opened: any[]; hints: (string | undefined)[]; focused: string[]; gate?: Promise<void>; failFocus?: boolean }
+type World = { focus: any; served?: any; sequence: string[]; submits?: string[]; showFails?: boolean; vanishesOnPick?: string; lost?: number; dropped?: string[]; calls: string[][]; toasts: string[]; shown: string[]; writes: Record<string, string>; opened: any[]; hints: (string | undefined)[]; focused: string[]; gate?: Promise<void>; failFocus?: boolean; files?: Record<string, string>; renamed?: string[] }
 type AppearanceConfig = { appearance?: string; theme?: string; motion?: boolean | string }
 const appearanceConfig = new WeakMap<World, AppearanceConfig | string>()
 
@@ -131,7 +131,9 @@ async function start($: any, on: On, world: World, env: Record<string, string> =
     return { value: undefined }
   })
   const clock = mock.clock(on, { now: 1_000 })
-  on('fs.read', async () => {
+  on('fs.read', async (_$, e) => {
+    if (world.files?.[e.path] !== undefined) return { value: world.files[e.path] }
+    if (world.files && e.path.includes('/renames/')) throw new Error('ENOENT')
     const config = appearanceConfig.get(world)
     if (config === undefined) throw new Error('沒有外觀設定')
     return { value: typeof config === 'string' ? config : JSON.stringify(config) }
@@ -152,12 +154,17 @@ async function start($: any, on: On, world: World, env: Record<string, string> =
   })
   on('ui.close', async () => ({ value: undefined }))
   on('session.id', async () => ({ value: 'console-session' }))
+  on('fs.remove', async (_$, e) => {
+    if (world.files) delete world.files[e.path]
+    return { value: undefined }
+  })
   on('fs.write', async (_$, e) => {
     world.writes[e.path] = e.text
     return { value: undefined }
   })
   // Answers /focus-show as the focus-show mod does, with the saved report; `lost` drops that many as a busy console did, answering nothing.
   on('command.run', async (_$, e) => {
+    if (e.command === 'rename') { world.renamed?.push(e.args); return { text: '' } }
     if (world.showFails) throw new Error('no focus-show')
     if (e.command !== 'focus-show') return { text: '' }
     if (world.lost) {
@@ -4415,4 +4422,27 @@ test('視窗太矮：提示放不下整句時用短句', async ($, on) => {
   const ui = await $.ui.mount({ ...pane(24, 5), surface: 'terminal' })
   expect(await rowText(ui, 'short-notice')).toBe('太矮，少 2 列')
   await ui.unmount()
+})
+
+test('takeover 留下的改名請求：主 session 這輪結束時跑 /rename 一次並刪掉請求；子代理的回合與別的 session 的請求不動', async ($, on) => {
+  const w = world(pending())
+  const file = `${HOME}/renames/console-session.json`
+  w.files = { [file]: JSON.stringify({ session: 'console-session', title: '報工｜總指揮 v9' }) }
+  w.renamed = []
+  on('turn.complete', async (_$, e) => ({ text: e.answer }))
+  const clock = await start($, on, w, { ORCA_TERMINAL_HANDLE: 'term_self', WORKTREE_CONSOLE_HOME: HOME })
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'sub', reason: 'answer', agentId: 'a1' } as any)
+  await clock.settle()
+  expect(w.renamed).toEqual([])
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'main', reason: 'answer' })
+  await clock.settle()
+  expect(w.renamed).toEqual(['報工｜總指揮 v9'])
+  expect(w.files[file]).toBe(undefined)
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'again', reason: 'answer' })
+  await clock.settle()
+  expect(w.renamed).toEqual(['報工｜總指揮 v9'])
+  w.files[file] = JSON.stringify({ session: 'another-session', title: '別人的名字' })
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'foreign', reason: 'answer' })
+  await clock.settle()
+  expect(w.renamed).toEqual(['報工｜總指揮 v9'])
 })
