@@ -1584,7 +1584,6 @@ const commands = {
   "commander-status": commanderCommand,
   "commander-say": commanderCommand,
   "commander-recommend": commanderCommand,
-  "commander-next": commanderCommand,
   "commander-accept": commanderCommand,
   "commander-return": commanderCommand,
   board,
