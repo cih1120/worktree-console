@@ -289,10 +289,10 @@ test("a session named otherwise is renamed by this pane's mod at turn end, not b
   const f = fixture(t); success(f.run());
   finish(f, { title: "別的名字" });
   const result = f.run(); success(result);
-  assert.match(result.stdout, /- Claude session 名稱：ok（這輪結束時面板 mod 自動改名為 測試｜總指揮 v1）/);
-  assert.doesNotMatch(result.stdout, /\/rename/);
+  assert.match(result.stdout, /- Claude session 名稱：ok（這輪結束時面板 mod 自動改名為 測試｜總指揮 v1；沒改成就打 \/rename 測試｜總指揮 v1）/);
+  assert.doesNotMatch(result.stdout, /請你打：\/rename/);
   const request = JSON.parse(fs.readFileSync(path.join(f.env.WORKTREE_CONSOLE_HOME, "renames", "session-one.json"), "utf8"));
-  assert.deepEqual([request.session, request.title], ["session-one", "測試｜總指揮 v1"]);
+  assert.equal(request.title, "測試｜總指揮 v1");
 });
 test("without this pane's mod polling, /rename stays Hannah's to type", (t) => {
   const f = fixture(t); success(f.run());

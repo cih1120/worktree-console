@@ -11,7 +11,7 @@
 | --- | --- |
 | 把話送進 worker／子 session（`send`、`resolve`）之前 | `send.md` |
 | 寫 worker 的 brief、看不懂 `[收件匣]`、`[離座彙整]` 或 `notify` 的輸出 | `notify.md` |
-| 關 worktree（`close`）；關已結束或已被取代的分頁（`close-pane`，不問 Hannah） | `close.md` |
+| 關 worktree（`close`）、關分頁（`close-pane`） | `close.md` |
 | herdr 開分頁、搬工作區、讀畫面、狀態錯了、⚠️ 狀態、自動交棒怎麼帶任務；開下一任總指揮（`commander-open`）；身分核對失敗或動作被「session 身分已變更」拒絕 | `herdr.md` |
 | takeover 收據看不懂、`--locate`、`--launch` | `takeover.md` |
 | 對話出現 `/focus-show` 的輸出，或 `after-send` 印出 `等 <代號> 回應中…` | `focus.md` |

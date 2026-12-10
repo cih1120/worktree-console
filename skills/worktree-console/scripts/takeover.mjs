@@ -296,8 +296,8 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
       if (session && panel?.startsWith("ok")) {
         const file = renameRequestFile(session);
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        atomic(file, JSON.stringify({ session, pane, title: tabName, at: new Date().toISOString() }) + "\n");
-        return `ok（這輪結束時面板 mod 自動改名為 ${tabName}）`;
+        atomic(file, JSON.stringify({ title: tabName, at: new Date().toISOString() }) + "\n");
+        return `ok（這輪結束時面板 mod 自動改名為 ${tabName}；沒改成就打 /rename ${tabName}）`;
       }
       return `${HANNAH}/rename ${tabName}`;
     });

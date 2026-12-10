@@ -938,10 +938,10 @@ async function applyRename($: EngineInterface) {
   if (!sid) return
   const home = await $.env.get('WORKTREE_CONSOLE_HOME') || `${await $.env.get('HOME')}/.config/worktree-console`
   const file = `${home}/renames/${sid}.json`
-  let request: { session?: unknown; title?: unknown }
+  let request: { title?: unknown }
   try { request = JSON.parse(await $.fs.read(file)) } catch { return }
   await $.fs.remove(file).catch(() => {})
-  if (request.session !== sid || typeof request.title !== 'string' || !request.title.trim()) return
+  if (typeof request.title !== 'string' || !request.title.trim()) return
   await $.command.run({ command: 'rename', args: request.title }).catch((error: unknown) => $.ui.toast(`session 改名失敗，請打 /rename ${request.title}：${String(error)}`))
 }
 

@@ -4424,10 +4424,10 @@ test('視窗太矮：提示放不下整句時用短句', async ($, on) => {
   await ui.unmount()
 })
 
-test('takeover 留下的改名請求：主 session 這輪結束時跑 /rename 一次並刪掉請求；子代理的回合與別的 session 的請求不動', async ($, on) => {
+test('takeover 留下的改名請求：主 session 這輪結束時跑 /rename 一次並刪掉請求；子代理的回合不動', async ($, on) => {
   const w = world(pending())
   const file = `${HOME}/renames/console-session.json`
-  w.files = { [file]: JSON.stringify({ session: 'console-session', title: '報工｜總指揮 v9' }) }
+  w.files = { [file]: JSON.stringify({ title: '報工｜總指揮 v9' }) }
   w.renamed = []
   on('turn.complete', async (_$, e) => ({ text: e.answer }))
   const clock = await start($, on, w, { ORCA_TERMINAL_HANDLE: 'term_self', WORKTREE_CONSOLE_HOME: HOME })
@@ -4439,10 +4439,6 @@ test('takeover 留下的改名請求：主 session 這輪結束時跑 /rename �
   expect(w.renamed).toEqual(['報工｜總指揮 v9'])
   expect(w.files[file]).toBe(undefined)
   await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'again', reason: 'answer' })
-  await clock.settle()
-  expect(w.renamed).toEqual(['報工｜總指揮 v9'])
-  w.files[file] = JSON.stringify({ session: 'another-session', title: '別人的名字' })
-  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'foreign', reason: 'answer' })
   await clock.settle()
   expect(w.renamed).toEqual(['報工｜總指揮 v9'])
 })
