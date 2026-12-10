@@ -49,7 +49,7 @@ function commands(cls, item, report) {
     case "empty-group": return [`item add --parent ${id} --title <小項> --criterion <完成條件> --next <下一步>`, `item cancel --id ${id} --reason <為什麼不做>`];
     case "review-overdue": return item.review?.reviewer === "總指揮" && report
       ? [`report accept --id ${report.id} --by 總指揮`, `report reject --id ${report.id} --reason <未達的條件>`]
-      : [`item update --id ${id} --next <在等 Hannah 驗收什麼>`, `（她在面板與狀況的「要驗收」看得到這項，不另開題目）`];
+      : [`item update --id ${id} --next <在等 Hannah 驗收什麼>`, `（她在狀況的「要你驗收」看得到這項，不另開題目；她在對話說「驗收 <名稱或編號>」時你跑 report accept --by Hannah，別叫她去面板按）`];
     case "revisit-passed": return item.status === "waiting"
       ? [`item resume --id ${id} --next <下一步>`, `item wait --id ${id} --on <在等誰> --until <ISO 時間>`]
       : [`item park --id ${id} --reason <為什麼先放> --until <新的回頭時間>`, `item cancel --id ${id} --reason <為什麼不做>`];

@@ -59,7 +59,7 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
     }
   }
   if (accept.length) {
-    out.push("", `*要你驗收（${accept.length}）*`, "");
+    out.push("", `*要你驗收（${accept.length}）*`, "在對話說「驗收 <編號或名稱>」（可一次多個），總指揮替你記；面板不用按。", "");
     for (const { item, items: together, replaced, report, evidence, card } of accept) {
       const parts = [card[0].replace("【要你驗收】", "")];
       if (report.summaryFull ?? report.summary) parts.push(`結果：${say(report.summaryFull ?? report.summary)}`);
