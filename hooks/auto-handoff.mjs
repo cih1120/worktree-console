@@ -110,6 +110,8 @@ const configFile = () => path.join(handoffHome(), "config.json");
 const stateFile = (id) => scopeStatePath(handoffHome(), path.join("sessions", `${id}.json`), currentScope());
 export const notePath = (id) => scopeStatePath(handoffHome(), path.join("notes", `${id}.md`), currentScope());
 const eventFile = (id) => scopeStatePath(handoffHome(), path.join("events", `${id}.json`), currentScope());
+// The event file keeps one record per session, rewritten each step; every failed or unconfirmed handoff is also appended here.
+export const failureLog = () => scopeStatePath(handoffHome(), "handoff-failures.jsonl", currentScope());
 
 export function readConfig() {
   const c = readJson(configFile(), {});
@@ -475,6 +477,15 @@ function updateEvent(id, patch) {
   writeJson(file, { ...readJson(file, {}), ...patch, updatedAt: Date.now() });
 }
 
+function logFailure(ctx, row) {
+  try {
+    const file = failureLog();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), session: ctx.session, oldHandle: ctx.oldHandle, cwd: ctx.cwd,
+      newHandle: ctx.newHandle ?? null, claimId: ctx.taskHandoff?.claim?.id ?? null, cache: !!ctx.cache, ...row })}\n`);
+  } catch {}
+}
+
 function isRegisteredConsole(handle) {
   const list = readJson(consoleRegistry(), []);
   return Array.isArray(list) && list.includes(handle);
@@ -498,6 +509,7 @@ function failer(ctx) {
     if (ctx.preBound && ctx.newHandle) { try { unbindTask({ ...process.env, HERDR_PANE_ID: ctx.newHandle }); } catch {} }
     try { markTaskHandoffUnknown(ctx.taskHandoff); } catch (error) { detail = `${detail ?? ""}；${error.message}`; }
     updateEvent(session, { status: "failed", step, detail });
+    logFailure(ctx, { status: "failed", step, detail });
     // Before a successor started nothing is in doubt; after that the flag stays so no dispatch starts in a source that may be superseded.
     if (ctx.flag && !ctx.started) releaseFlag(ctx.flag);
     tellUser(
@@ -720,6 +732,7 @@ async function herdrHandoff(ctx) {
     }
     markTaskHandoffUnknown(taskHandoff);
     updateEvent(session, { status: "unknown", claimId: taskHandoff.claim.id, newHandle: observed?.pane, inspected: snapshot.ok });
+    logFailure(ctx, { status: "unknown", step: "核對原交棒請求", newHandle: observed?.pane ?? null });
     ctx.started = true;
     return tellUser(`交棒結果未確認；請核對原交棒請求，未另開分頁。${ctx.flag ? `\n${flagKeptNotice(ctx.flag)}` : ""}`);
   }

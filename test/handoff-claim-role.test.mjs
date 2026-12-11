@@ -499,3 +499,26 @@ test("對不上工作線也不是總指揮的 worker：不認領 claim，在同�
   assert.equal(bound.includes(sent.pane), false, "接手者不綁定任務");
 });
 
+test("同一個 session 的每次交棒失敗都追加一筆，不只留最後一筆", async (t) => {
+  const w = world(t);
+  ageStaleClaim(w);
+  const host = w.hostState();
+  host.panes.push({ pane_id: "w1:p25", tab_id: "w1:p25-tab", workspace_id: "w1", cwd: w.root, foreground_cwd: w.root, label: "接手中" });
+  fs.writeFileSync(path.join(w.root, "host", "state.json"), JSON.stringify(host));
+  const file = w.transcript(commander, { message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } });
+  w.handOff(commander, file, w.root);
+  // A second manual trigger in the same session: the first failure's record is kept, the second is appended.
+  fs.appendFileSync(file, JSON.stringify({ type: "user", uuid: `${commander.session}-trigger-2`, entrypoint: "cli", message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } }) + "\n");
+  w.handOff(commander, file, w.root);
+  const log = path.join(w.root, "handoff", "scopes", scopeName(w.state), "handoff-failures.jsonl");
+  const rows = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.session, commander.session);
+    assert.equal(row.status, "failed");
+    assert.equal(row.step, "認領交棒");
+    assert.match(row.detail, /交棒來源身分不符/);
+    assert.equal(row.oldHandle, commander.pane);
+    assert.ok(Number.isFinite(Date.parse(row.at)));
+  }
+});
