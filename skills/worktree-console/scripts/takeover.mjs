@@ -12,7 +12,7 @@ import { commanderReceipt, noteFolderCandidates, readTakeoverReceipts, takeoverR
 import { holdFile, readTask, withTaskLock } from "./task-store.mjs";
 import { staleItems, staleSummary } from "./task-staleness.mjs";
 import { pendingClaim, unsettledClaims } from "./task-claims.mjs";
-import { claimQuestion, isSuccessorHere, settleCommanderClaims, settling } from "./task-handoff.mjs";
+import { claimQuestion, commanderClaimVoid, isSuccessorHere, settleCommanderClaims, settling } from "./task-handoff.mjs";
 import { adoptConsole, consoleHome, promptFile } from "./lib.mjs";
 import { loadFocus, modsActive, modsActiveIn, pollSeen } from "./focus.mjs";
 import { transcriptOf } from "./cache-idle.mjs";
@@ -336,11 +336,14 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
       const note = fresh.length ? `，另 ${fresh.length} 筆剛送出、還在確認（含接到本分頁的）` : "";
       if (!left.length) return `ok（0 筆${auto}${note}）`;
       const listed = left.map((claim) => {
+        const label = `claim ${claim.id.slice(0, 12)}（${claim.role} 第 ${claim.generation} 代，目的 pane ${claim.hostIds?.successorPane ?? "未記錄"}）`;
+        if (claim.role === "commander") return `${label}→ 自己作廢、不問 Hannah：${commanderClaimVoid(task, claim)}`;
         const question = claimQuestion(task, claim, actor, pendingClaim(claim));
         const asked = !question ? "→ 待決題登記失敗" : question.status === "open" ? `→ 待決題 ${question.id}` : `→ 待決題 ${question.id} 已答「${question.answer ?? question.status}」，照答案 claim reconcile`;
-        return `claim ${claim.id.slice(0, 12)}（${claim.role} 第 ${claim.generation} 代，目的 pane ${claim.hostIds?.successorPane ?? "未記錄"}）${asked}`;
+        return `${label}${asked}`;
       });
-      return `${left.length} 筆${auto}${note}；要你做：等 Hannah 在待決回答後照答案 claim reconcile（${listed.join("；")}）`;
+      const how = left.every((claim) => claim.role === "commander") ? "照下列指令作廢" : "總指揮鏈照下列指令作廢，其他等 Hannah 在待決回答後照答案 claim reconcile";
+      return `${left.length} 筆${auto}${note}；要你做：${how}（${listed.join("；")}）`;
     });
   }
   if (forHannah.length) console.log(["請 Hannah 做（只有她能打，不算進 status）：", ...forHannah].join("\n"));

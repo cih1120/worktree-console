@@ -1,9 +1,9 @@
 # 綁定任務的總指揮（接手卡）
 
-`console.mjs takeover` 每次在收據後印這張卡。綁定任務的總指揮接手只照收據與這張卡：不跑〈硬需求與啟動〉第 1–3、5、7 步（herdr status、REPO、`console.mjs prompt`、board／archived、todo），也不先讀其他 reference。
+`console.mjs takeover` 每次在收據後印這張卡。接手只照收據與這張卡。
 
 - watcher：收據的 watcher 列要你做時，照 SKILL.md〈主動回報（watcher）〉在背景跑 `node <base>/scripts/watch.mjs --takeover`。
-- 「狀況」「現在狀況」→ `node <base>/scripts/console.mjs task status --dir <任務>` 原樣貼出（不放 code block，連結才能點）；「<線> 狀況」加 `--line <線名或 id>`；之後最多五行放在「補充」底下。範本由指令印，不自己改寫段落。
+- 「狀況」「現在狀況」→ `node <base>/scripts/console.mjs task status --dir <任務>` 原樣貼出（不放 code block，連結才能點）；「<線> 狀況」加 `--line <線名或 id>`；之後最多三行放在「補充」底下（要測的 URL／port、merge 狀態、報告草稿）。範本由指令印，不自己改寫段落。
 
 用到才讀（都在 `<base>/references/`）：
 

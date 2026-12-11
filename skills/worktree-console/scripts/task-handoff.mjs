@@ -132,12 +132,20 @@ export function fileClaimQuestion(root, claim, actor, message) {
   return claimQuestion(root, claim, actor, message)?.id ?? null;
 }
 /** The claim's question as filed: `{id, status, answer}`; null when it could not be filed. */
+const quoted = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+const taskCli = () => `node ${quoted(CONSOLE)} task`;
+/** The two commands that void a claim: an authorization scoped to that claim id, then the reconcile that names it. */
+export function claimVoidCommands(root, claim, text, source) {
+  return `${taskCli()} authorization record --dir ${quoted(root)} --scope ${claim.id} --text ${quoted(text)} --source ${quoted(source)}，再 ${taskCli()} claim reconcile --dir ${quoted(root)} --id ${claim.id} --void --authorization <授權 id> --reason <理由>`;
+}
+// Hannah 2026-12-11 (decision 6926bebb): an unconfirmed commander handoff is never put to her; the commander voids it.
+export const COMMANDER_CLAIM_RULE = "Hannah 2026-12-11：未確認的總指揮交棒由總指揮自己作廢，不問她";
+export const commanderClaimVoid = (root, claim) => claimVoidCommands(root, claim, "作廢未確認的總指揮交棒", COMMANDER_CLAIM_RULE);
 export function claimQuestion(root, claim, actor, message) {
   const id = claimQuestionId(claim);
-  const quoted = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
-  const cli = `node ${quoted(CONSOLE)} task`;
+  const cli = taskCli();
   const source = [message,
-    `作廢：${cli} authorization record --dir ${quoted(root)} --scope ${claim.id} --text 'Hannah 同意作廢這筆交棒' --source '面板待決 ${id}'，再 ${cli} claim reconcile --dir ${quoted(root)} --id ${claim.id} --void --authorization <授權 id> --reason <理由>`,
+    `作廢：${claimVoidCommands(root, claim, "Hannah 同意作廢這筆交棒", `面板待決 ${id}`)}`,
     `確認：${cli} claim reconcile --dir ${quoted(root)} --id ${claim.id} --confirm --evidence <接手 session transcript>`].join("\n");
   try {
     const state = readTask(root);
@@ -167,6 +175,12 @@ export function beginTaskHandoff(root, owner, requestId, hostIds, role = "comman
       if (isSuccessorHere(pending, hostIds.pane, owner.id) && !settling(pending) && confirmBySuccessor(root, pending.id, owner, pending)) return { root, owner, ...reserveCommanderHandoff(root, request, prove), settled: { claim: pending.id, action: "confirm" } };
       const reason = vacantReason(pending, herdrSnapshot());
       if (reason && voidVacantClaim(root, pending.id, owner, reason, pending)) return { root, owner, ...reserveCommanderHandoff(root, request, prove), settled: { claim: pending.id, action: "void", reason } };
+    }
+    if (pending.role === "commander") {
+      error.message += settling(pending)
+        ? "。這筆交棒剛送出、接手者可能還在啟動，30 分鐘內不作廢：等它確認後重試交棒"
+        : `。未確認的總指揮交棒由現任總指揮作廢，不問 Hannah：${commanderClaimVoid(root, pending)}；作廢後重試交棒`;
+      throw error;
     }
     const question = fileClaimQuestion(root, pending, owner, error.message);
     if (question) error.message += `。已登記待決題 ${question}（未確認的交棒：作廢還是先查？），Hannah 答了照答案 reconcile`;
