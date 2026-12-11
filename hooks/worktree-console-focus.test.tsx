@@ -53,6 +53,7 @@ const SESSIONS = [
   card('perm', { repo: 'hours-dashboard', status: '等待授權', question: 'Bash rm -rf build' }),
 ]
 
+const STATUS_TEXT = '# 📍 狀況｜魔改版收尾｜12-11 16:02\n現在最需要你：回答 2 題、驗收 14 項（最久 12 天）、看一眼 8 項'
 const STATS = '等待回應 3 | 等待授權 1 | 回覆完畢 1 | 執行中 1 | 封存 1 | 閒置 1'
 const keyOf = (tag: string) => `${tag}@1`
 
@@ -92,6 +93,8 @@ function fakeConsole(on: On, world: World) {
     } else if (args[0] === 'unarchive') {
       world.focus = { ...f, sessions: f.sessions.map((s: Card) => (s.tag === args[1] ? { ...s, archived: false } : s)) }
       return { value: { exitCode: 0, stdout: `[${args[1]}] 已取消封存\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    } else if (args[0] === 'task' && args[1] === 'status') {
+      return { value: { exitCode: 0, stdout: `${STATUS_TEXT}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     } else if (args[0] === 'hannah') {
       const away = args[1] === 'away'
       world.focus = { ...f, presence: { away, since: away ? '2026-11-29T01:00:00.000Z' : null, noHandoff: false } }
@@ -4271,6 +4274,52 @@ test('綁定任務：focus 輪詢失敗或逾時保留看板，標頭、控制�
   await clock.advance(POLL_MS)
   expect(await rowText(ui, 'task-header')).toBe(header)
   expect((await ui.find({ key: 'task-keys' }))!.text).not.toMatch(/更新失敗|資料 \d+ 分前/)
+  await ui.unmount()
+})
+
+const SUMMARY = { answer: 2, accept: 14, oldest: '12 天', glance: 8, running: 3 }
+test('綁定任務：專注帶只剩一行摘要，點一下印狀況；沒有看問題、先放後面與數字選題，開面板 0 留著', async ($, on) => {
+  const w = world(panelFocus({ queue: [{ key: keyOf('logging'), isNew: true }], sessions: [card('perm'), card('logging')] }, { summary: SUMMARY }))
+  await start($, on, w)
+  const ui = await $.ui.mount({ ...band(80), surface: 'terminal' })
+  expect((await ui.find({ key: 'band-summary' }))!.props.label).toBe('🔴 回答 2 · 🟠 驗收 14（最久 12 天）· 🟡 看一眼 8 · ⚪ 在跑 3')
+  expect(await rowText(ui, 'summary-row')).toMatch(/^ ?🔴 回答 2 · 🟠 驗收 14（最久 12 天）· 🟡 看一眼 8 · ⚪ 在跑 3 +開面板 0$/)
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.map(b => b.props.hotkey).filter(Boolean)).toEqual(['0'])
+  expect(buttons.map(b => b.props.label).join(' ')).not.toMatch(/看問題|先放後面|perm|logging/)
+  for (const key of ['head', 'question', 'keys', 'queue']) expect(await ui.find({ key })).toBeUndefined()
+  await ui.press({ key: 'band-summary' })
+  expect(w.calls).toContainEqual(['task', 'status', '--dir', '/demo'])
+  expect(w.shown).toEqual(['狀況'])
+  expect(w.writes[`${HOME}/show/${encodeURIComponent('狀況')}.md`]).toBe(STATUS_TEXT)
+  expect(w.toasts).toEqual([])
+  await ui.press({ key: 'hotkey:pane' })
+  expect(w.opened.at(-1)).toMatchObject({ id: PANE })
+  await ui.unmount()
+})
+
+test('綁定任務摘要：窄版先拿掉最久天數再截短，數字為 0 也照列；摘要列一列高', async ($, on) => {
+  const w = world(panelFocus({}, { summary: { ...SUMMARY, answer: 0 } }))
+  await start($, on, w)
+  const narrow = await $.ui.mount({ ...band(46, 3), surface: 'terminal' })
+  const label = (await narrow.find({ key: 'band-summary' }))!.props.label
+  expect(label).not.toContain('最久')
+  expect(label.startsWith('🔴 回答 0 · 🟠 驗收 14 · ')).toBe(true)
+  expect(await rowText(narrow, 'summary-row')).toMatch(/開面板 0$/)
+  expect((await narrow.find({ key: 'summary-row' }))!.text).not.toContain('\n')
+  await narrow.unmount()
+  const wide = await $.ui.mount({ ...band(120), surface: 'terminal' })
+  expect((await wide.find({ key: 'band-summary' }))!.props.label).toBe('🔴 回答 0 · 🟠 驗收 14（最久 12 天）· 🟡 看一眼 8 · ⚪ 在跑 3')
+  await wide.unmount()
+})
+
+test('綁定任務摘要：印不出狀況時一則提示、不重試', async ($, on) => {
+  const w = world(panelFocus({}, { summary: SUMMARY }))
+  w.showFails = true
+  await start($, on, w)
+  const ui = await $.ui.mount({ ...band(80), surface: 'terminal' })
+  await ui.press({ key: 'band-summary' })
+  expect(w.toasts).toEqual(['印不出狀況：需要另外安裝 focus-show'])
   await ui.unmount()
 })
 

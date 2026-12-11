@@ -9,7 +9,7 @@ import { TODO_GLYPHS, STAR } from "./fork-glyphs.mjs";
 import { itemTouchedAt } from "./task-staleness.mjs";
 import { expandCodes } from "./task-names.mjs";
 import { acceptableIndex } from "./task-accept.mjs";
-import { pendingForHannah, pendingRow } from "./question-card.mjs";
+import { pendingForHannah, pendingRow, statusCounts } from "./question-card.mjs";
 import { backgroundRunning } from "../../../hooks/handoff-background.mjs";
 
 const groups = [["waiting", "◊", "等你"], ["permission", "⊛", "等待授權"], ["blocked", "!", "卡住"], ["anomaly", "!", "異常"], ["busy", "✳", "工作中"], ["idle", "-", "閒置"], ["offline", "◌", "未連"], ["unknown", "?", "不明"], ["done", "✓", "完成／已交接"]];
@@ -235,7 +235,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
       commander, name: view.title, todos: view.tree.map(todoOf), buckets, timelineRows: safeTimelineRows(folder.state, view.timeline),
       pending: buckets.attention.filter((row) => row.group === "answer").map((row) => row.name), unacked: view.reports.filter(report => report.unread).length,
       orphanReports: [], workers: countedSessions.length + independentWorkers,
-      sections, current: currentLine?.line ?? "總指揮", now, freshness: folder.freshness, notice: folder.notice,
+      sections, current: currentLine?.line ?? "總指揮", now, freshness: folder.freshness, notice: folder.notice, summary: statusCounts(folder.state, { now }),
       runAlerts: folder.runAlerts ?? [], problems: [...folder.problems, ...(folder.runAlerts ?? []).flatMap(run => [`${run.status === "interrupted" ? "! 執行中斷" : "? 外派查不到"} ${run.id} ${run.title}`, `下一步：${run.nextAction}`])], facts,
     };
   }

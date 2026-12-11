@@ -55,7 +55,10 @@ type TaskBoard = {
   freshness?: { stale: boolean; observedAgoMs: number; boardAgoMs: number | null }
   notice?: string
   problems: string[]
+  // The four numbers at the top of 「狀況」; a canonical bound task only.
+  summary?: StatusCounts
 }
+type StatusCounts = { answer: number; accept: number; oldest: string; glance: number; running: number }
 
 type Commander = {
   pin: boolean
@@ -751,6 +754,30 @@ async function showPending($: EngineInterface, rows: Attention[]) {
   const res = await $.command.run({ command: 'focus-show', args: tag }).catch(() => null)
   if (!res) $.ui.toast('印不出待決：需要另外安裝 focus-show')
   else if (res.text !== text) $.ui.toast('待決沒印出，按 9 重印')
+}
+
+// The bound task's band is one line of 「狀況」's counts (Hannah's pick, question 5322938f); a press prints 狀況 through focus-show.
+export function summaryText(counts: StatusCounts, oldest = true) {
+  const accept = `🟠 驗收 ${counts.accept}${oldest && counts.oldest ? `（最久 ${counts.oldest}）` : ' '}`
+  return `🔴 回答 ${counts.answer} · ${accept}· 🟡 看一眼 ${counts.glance} · ⚪ 在跑 ${counts.running}`
+}
+const STATUS_TAG = '狀況'
+async function showStatus($: EngineInterface) {
+  const dir = focus.taskBoard?.key
+  if (!focus.home || !dir) {
+    $.ui.toast('印不出狀況：找不到任務資料夾')
+    return
+  }
+  const res = await run($, ['task', 'status', '--dir', dir]).catch(() => null)
+  const text = res?.exitCode === 0 ? res.stdout.trimEnd() : ''
+  if (!text) {
+    $.ui.toast('印不出狀況：task status 沒有回應')
+    return
+  }
+  await $.fs.write(`${focus.home}/show/${encodeURIComponent(STATUS_TAG)}.md`, text)
+  const shown = await $.command.run({ command: 'focus-show', args: STATUS_TAG }).catch(() => null)
+  if (!shown) $.ui.toast('印不出狀況：需要另外安裝 focus-show')
+  else if (shown.text !== text) $.ui.toast('狀況沒印出，再點一次')
 }
 
 async function apply($: EngineInterface, next: Focus) {
@@ -2210,6 +2237,35 @@ export const register: Register = on => {
           {cur && <Button key="show" hotkey="9" label="顯示問題" plain onPress={() => void show($, cur.tag)} />}
         </Box>
       </Box>
+    }
+    const summary = focus.taskBoard?.summary
+    if (summary) {
+      const padded = e.props.maxRows >= 5
+      const bordered = e.props.maxRows >= 3
+      const inner = Math.max(1, cols - (padded ? 2 : 0) - (bordered ? 2 : 0) - 2)
+      const stale = staleHint()
+      const gutter = cols < 46 ? 0 : 1
+      const pane = '開面板 0'
+      const room = Math.max(1, inner - width(pane) - gutter * 2 - 1 - (stale ? width(stale) + 1 : 0))
+      const full = summaryText(summary)
+      const label = width(full) <= room ? full : cut(summaryText(summary, false), room)
+      return (
+        <Box key="band-base" flexDirection="column" backgroundColor={BOARD_THEME.S0} paddingX={padded ? 1 : 0} paddingY={padded ? 1 : 0} width={cols}>
+          <Box key="band-card" flexDirection="column" borderStyle={bordered ? 'round' : undefined} borderColor={summary.answer ? BOARD_THEME.waiting : BOARD_THEME.SEL} backgroundColor={BOARD_THEME.S1} paddingX={1}>
+            <Box key="summary-row" flexDirection="row" height={1}>
+              <Button key="band-summary" label={label} plain color={BOARD_THEME.text1} onPress={() => void showStatus($)} />
+              <Text>{' '.repeat(Math.max(1, inner - width(label) - width(pane) - gutter * 2 - (stale ? width(stale) + 1 : 0)))}</Text>
+              <Box key="action:pane" width={width(pane) + gutter * 2} height={1} flexShrink={0} paddingX={gutter}>
+                <Button key="pane" label={pane} plain color={BOARD_THEME.text2} onPress={() => void openPane($)} />
+              </Box>
+              {!!stale && <Text key="stale" color={BOARD_THEME.blocked} wrap="truncate-end">{` ${stale}`}</Text>}
+            </Box>
+            <Box key="action-hotkeys" height={0} overflow="hidden" flexShrink={0}>
+              <Button key="hotkey:pane" hotkey="0" label="" plain onPress={() => void openPane($)} />
+            </Box>
+          </Box>
+        </Box>
+      )
     }
     const rows = e.props.maxRows
     const baseRows = cur ? 3 : 2
