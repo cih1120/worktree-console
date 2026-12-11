@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readTask, withTaskLock, fail } from "./task-store.mjs";
 import { reserveCommanderHandoff, recordHandoff, acceptHandoff, sameIdentity, unsettledClaims, voidVacantClaim, confirmBySuccessor } from "./task-claims.mjs";
-import { currentCommander, herdrKey, normalize, readCommanderScope, readTakeoverReceipts, taskIdentity } from "./commander-scope.mjs";
+import { currentCommander, herdrKey, normalize, parseReceipt, readCommanderScope, readTakeoverReceipts, scopePaths, taskIdentity } from "./commander-scope.mjs";
 import { protectOwnerRuns } from "./task-runs.mjs";
 import { executeTaskCommand } from "./task-commands.mjs";
 import { validateTaskState } from "./task-schema.mjs";
@@ -36,11 +36,52 @@ function workerLine(root, owner, { pane, socket = "", scope = "" } = {}) {
   const receipt = registry.receipts.find((r) => r.host === "herdr" && r.session === owner.id && r.handle === pane && r.scope === key
     && taskIdentity(r.task) === taskIdentity(normalize(root)));
   if (receipt) return receipt.line;
+  const relayed = receiptLine(root, owner, key, pane);
+  if (relayed) return relayed;
   const claims = readTask(root).claims;
   const latest = claims.find((claim) => claim.role.startsWith(WORKER) && claim.phase === "confirmed" && sameIdentity(claim.successor, owner)
     && claim.hostIds.successorPane === pane && claim.hostIds.socket === socket && claim.hostIds.scope === scope
     && !claims.some((other) => other.role === claim.role && other.generation > claim.generation));
   return latest ? latest.role.slice(WORKER.length) : null;
+}
+
+// A doc relay's receipt records no worktree (`worktree=-`), so the console's ownership listing skips it; it still names
+// this session's line (報工 admin-density, 2026-12-11). Newest gen, then newest file, as the listing orders receipts.
+function receiptLine(root, owner, key, pane) {
+  const dir = scopePaths().receipts;
+  const files = [];
+  for (const [folder, suffix] of [[path.join(dir, "spawned"), ".receipt"], [dir, ".handed-off"]]) {
+    try { for (const name of fs.readdirSync(folder)) if (name.endsWith(suffix)) files.push(path.join(folder, name)); } catch {}
+  }
+  const task = taskIdentity(normalize(root));
+  let best = null;
+  for (const file of files) {
+    let receipt, at;
+    try { receipt = parseReceipt(fs.readFileSync(file, "utf8")); at = fs.statSync(file).mtimeMs; } catch { continue; }
+    if (receipt.host !== "herdr" || receipt.session !== owner.id || receipt.handle !== pane || receipt.scope !== key) continue;
+    const doc = normalize(receipt.doc);
+    const cut = doc?.lastIndexOf(`${path.sep}lines${path.sep}`) ?? -1;
+    const parts = cut > 0 ? path.relative(path.join(doc.slice(0, cut), "lines"), doc).split(path.sep) : [];
+    if (parts.length < 2 || taskIdentity(doc.slice(0, cut)) !== task) continue;
+    const gen = Number(receipt.gen || 0);
+    if (!best || gen > best.gen || (gen === best.gen && at > best.at)) best = { line: parts[0], gen, at };
+  }
+  return best?.line ?? null;
+}
+
+// A worker may be bound to the task too (its brief runs task-bind). A task that records takeovers names its commander: the
+// newest takeover's session in its pane, or the session the newest commander handoff launched, before it ran takeover.
+function commanderHere(root, task, owner, { pane, socket = "", scope = "" }) {
+  let receipts;
+  try { receipts = readTakeoverReceipts(task); } catch { return false; }
+  if (!receipts.length) return true;
+  const newest = receipts.reduce((top, r) => (r.gen > top.gen ? r : top));
+  if (newest.session === owner.id && newest.pane === pane && normalize(newest.socket) === normalize(socket) && (newest.scope ?? "") === scope) return true;
+  const chain = readTask(root).claims.filter((claim) => claim.role === "commander");
+  const last = chain.reduce((top, claim) => (!top || claim.generation > top.generation ? claim : top), null);
+  if (!last || last.phase === "void") return false;
+  const ids = last.hostIds ?? {};
+  return sameIdentity(last.successor, owner) || (ids.successorPane === pane && ids.socket === socket && ids.scope === scope);
 }
 
 // Which chain a source hands off on. The line wins over a binding, so a worker bound by hand never takes the commander chain;
@@ -51,9 +92,10 @@ export function handoffRole(root, owner, hostIds) {
   if (line) return `${WORKER}${line}`;
   // Only this exact pane and session bound to the task; a stale entry left on a reused pane names someone else.
   const registry = readCommanderScope({ selfHandle: hostIds.pane, sessionId: owner.id, socketPath: hostIds.socket, socketSession: hostIds.scope ?? "" });
-  return !registry.reason && registry.entries.some((r) => r.handle === hostIds.pane && r.session_id === owner.id
+  const binding = !registry.reason && registry.entries.find((r) => r.handle === hostIds.pane && r.session_id === owner.id
     && r.scope.socket_path === normalize(hostIds.socket) && r.scope.session === (hostIds.scope ?? "")
-    && taskIdentity(r.task) === taskIdentity(normalize(root))) ? "commander" : null;
+    && taskIdentity(r.task) === taskIdentity(normalize(root)));
+  return binding && commanderHere(root, binding.task, owner, hostIds) ? "commander" : null;
 }
 
 // A handoff may still be starting its successor (a first turn waits up to ten minutes); only an older one is judged.

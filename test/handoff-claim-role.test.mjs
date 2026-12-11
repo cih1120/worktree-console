@@ -437,3 +437,45 @@ test("接手時（takeover）也以晚到的 transcript 確認總指揮未確認
   assert.deepEqual(readTask(w.state).claims[0].successor, { host: "herdr", id: "late-successor" });
 });
 
+// 報工 admin-density（2026-12-11, session 47ea819a）: a worker that ran task-bind, whose launch receipt was a doc relay
+// (worktree=-), was taken for the commander and refused on the commander chain's unconfirmed generation 61.
+function boundWorker(w, { docReceipt = true } = {}) {
+  fs.writeFileSync(path.join(w.registry, "worker-a.json"), JSON.stringify({ host: "herdr", handle: workers.a.pane, task: w.state,
+    scope: { socket_path: w.socket, session: "test" }, session_id: workers.a.session, at: Date.now() / 1000 }));
+  fs.mkdirSync(path.join(w.state, ".console"), { recursive: true });
+  fs.writeFileSync(path.join(w.state, ".console", "takeovers.json"), JSON.stringify([{ gen: 5, session: commander.session, pane: commander.pane, socket: w.socket, scope: "test", at: new Date().toISOString() }]));
+  const receipt = path.join(w.root, "receipts", "spawned", "a.receipt");
+  if (docReceipt) fs.writeFileSync(receipt, fs.readFileSync(receipt, "utf8").replace("mode=branch gen=1", "mode=doc gen=-").replace(/worktree=\S+/, "worktree=-"));
+  else fs.rmSync(receipt);
+}
+
+test("綁了任務、回條是只寫文件的 worker：以回條認出工作線，不走總指揮鏈", async (t) => {
+  const w = world(t);
+  boundWorker(w);
+  const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  const claims = readTask(w.state).claims;
+  assert.deepEqual(claims.find((claim) => claim.role === "commander"), w.staleClaim);
+  assert.equal(claims.find((claim) => claim.role === "worker:a")?.phase, "confirmed");
+  const successorPane = claims.find((claim) => claim.role === "worker:a").hostIds.successorPane;
+  assert.doesNotMatch(w.sends().find((entry) => entry.pane === successorPane).text, /task-bind|中控台/);
+});
+
+test("只有綁定、不是最新一代接手紀錄的 session 不是總指揮；最新接手者與上一代交棒的目的分頁才是", async (t) => {
+  const { handoffRole } = await import("../skills/worktree-console/scripts/task-handoff.mjs");
+  const w = world(t);
+  boundWorker(w, { docReceipt: false });
+  const saved = Object.fromEntries(["COMMANDER_REGISTRY_DIR", "COMMANDER_RECEIPTS_DIR"].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { COMMANDER_REGISTRY_DIR: w.registry, COMMANDER_RECEIPTS_DIR: path.join(w.root, "receipts") });
+  t.after(() => Object.assign(process.env, saved));
+  const as = (self) => handoffRole(w.state, { host: "herdr", id: self.session }, { pane: self.pane, session: self.session, socket: w.socket, scope: "test" });
+  assert.equal(as(workers.a), null, "綁定但不是現任總指揮");
+  assert.equal(as(commander), "commander");
+  // A successor the last commander handoff launched has not run takeover yet; it still continues the commander chain.
+  const fresh = { pane: "w1:p25", session: "fresh-commander" };
+  fs.writeFileSync(path.join(w.registry, "fresh.json"), JSON.stringify({ host: "herdr", handle: fresh.pane, task: w.state,
+    scope: { socket_path: w.socket, session: "test" }, session_id: fresh.session, at: Date.now() / 1000 }));
+  assert.equal(as(fresh), "commander");
+});
+

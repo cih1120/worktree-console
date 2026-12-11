@@ -688,8 +688,9 @@ async function herdrHandoff(ctx) {
     const task = currentScope().task;
     const owner = { host: "herdr", id: session };
     const ids = { pane: oldHandle, session, socket: process.env.HERDR_SOCKET_PATH ?? "", scope: process.env.HERDR_SESSION ?? "" };
-    // A line's worker is followed by a plain worker, even when it was bound or registered as a console by hand.
-    if (task && fs.existsSync(path.join(task, "task-state.json")) && handoffRole(task, owner, ids)?.startsWith("worker:")) role = { kind: "none", task: null };
+    // Only the commander is followed by a commander: a line's worker, or a bound session that is neither (its line not
+    // found, not the newest takeover), is followed by a plain worker, even when it was bound or registered by hand.
+    if (task && fs.existsSync(path.join(task, "task-state.json")) && handoffRole(task, owner, ids) !== "commander") role = { kind: "none", task: null };
     instruction = takeoverInstruction({ note, question, goal, role, cache });
     taskHandoff = beginSourceHandoff(task, owner, `handoff:${session}`, {
       ...ids, promptHash: handoffPayloadHash(instruction), goalHash: goal ? handoffPayloadHash(goal) : null,
