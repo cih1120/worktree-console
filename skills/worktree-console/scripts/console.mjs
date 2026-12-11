@@ -202,6 +202,7 @@ const { values, positionals } = parseArgs({
     tag: { type: "string" },
     round: { type: "string" },
     from: { type: "string" },
+    pane: { type: "string" },
     file: { type: "string" },
     since: { type: "string" },
     session: { type: "string" },
@@ -1584,7 +1585,6 @@ const commands = {
   "commander-status": commanderCommand,
   "commander-say": commanderCommand,
   "commander-recommend": commanderCommand,
-  "commander-next": commanderCommand,
   "commander-accept": commanderCommand,
   "commander-return": commanderCommand,
   board,
@@ -1596,6 +1596,12 @@ const commands = {
   send,
   "close-check": closeCheck,
   close,
+  "close-pane": async () => {
+    const { closePane } = await import("./close-pane.mjs");
+    const result = closePane(manager(), values.pane);
+    console.log(result.line);
+    process.exit(result.ok ? 0 : 1);
+  },
   "await-start": awaitStart,
   prompt: promptCommand,
   handoff,

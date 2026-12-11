@@ -280,7 +280,7 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
       save(file, state);
       return { ok: true, ...view(ctx, state, now, kept) };
     }
-    // Opens the next commander beside this one, on the newer of the formal and rolling handoffs; this one is never closed.
+    // The limit relay opens the next commander beside this one, on the newer of the formal and rolling handoffs; this one is never closed.
     if (kind === "next") {
       if (current.nextBlocked) return fail(current.nextBlocked);
       const fresh = commanderContext(manager);

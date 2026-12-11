@@ -20,21 +20,23 @@ function parseRef(ref) {
 function transcriptFiles(session, env) {
   const projects = env.CLAUDE_PROJECTS_DIR || path.join(os.homedir(), ".claude", "projects");
   const archive = path.join(env.WORKTREE_CONSOLE_LOG_DIR || path.join(os.homedir(), ".worktree-console"), "transcripts");
+  // The live transcript always wins: the watcher's archive copy lags it and appends subagents, so it can be larger yet stale.
   const found = new Map();
-  const consider = (dir) => {
+  const consider = (dir, live) => {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { return; }
     for (const name of names.filter((entry) => entry.endsWith(".jsonl") && entry.startsWith(session))) {
-      const file = path.join(dir, name), id = name.slice(0, -6);
-      if (!found.has(id) || fs.statSync(file).size > fs.statSync(found.get(id)).size) found.set(id, file);
+      const file = path.join(dir, name), id = name.slice(0, -6), mtime = fs.statSync(file).mtimeMs, seen = found.get(id);
+      if (!seen || (live && !seen.live) || (live === seen.live && mtime > seen.mtime)) found.set(id, { file, live, mtime });
     }
   };
   let projectDirs = [];
   try { projectDirs = fs.readdirSync(projects).map((name) => path.join(projects, name)); } catch {}
-  for (const dir of [...projectDirs, archive]) consider(dir);
+  for (const dir of projectDirs) consider(dir, true);
+  consider(archive, false);
   if (!found.size) fail("SOURCE_REF", `找不到 session ${session} 的 transcript`);
   if (found.size > 1) fail("SOURCE_REF", `session 前綴 ${session} 對到多個：${[...found.keys()].map((id) => id.slice(0, 12)).join("、")}`);
-  const [[id, file]] = found;
+  const [[id, { file }]] = found;
   return { id, file };
 }
 const typedText = (content) => (Array.isArray(content) ? content.filter((block) => block?.type === "text").map((block) => block.text ?? "").join("\n") : content ?? "").trim();

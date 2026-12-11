@@ -932,8 +932,26 @@ const countsText = () => {
   return !forkView() && refined() ? `工作中 ${count('執行中')} · 已回覆 ${count('回覆完畢')}` : `執行中 ${count('執行中')}  回覆完畢 ${count('回覆完畢')}`
 }
 
+// takeover cannot rename the Claude session it runs in; it leaves the title here and this pane's mod runs /rename once the turn ends.
+async function applyRename($: EngineInterface) {
+  const sid = sessionId || await $.session.id().catch(() => '')
+  if (!sid) return
+  const home = await $.env.get('WORKTREE_CONSOLE_HOME') || `${await $.env.get('HOME')}/.config/worktree-console`
+  const file = `${home}/renames/${sid}.json`
+  let request: { title?: unknown }
+  try { request = JSON.parse(await $.fs.read(file)) } catch { return }
+  await $.fs.remove(file).catch(() => {})
+  if (typeof request.title !== 'string' || !request.title.trim()) return
+  await $.command.run({ command: 'rename', args: request.title }).catch((error: unknown) => $.ui.toast(`session 改名失敗，請打 /rename ${request.title}：${String(error)}`))
+}
+
 // The worktree-console focus band: polls `console.mjs focus`, draws the question on screen, the queue, the side pane and the counts.
 export const register: Register = on => {
+  on('turn.complete', async ($, e, next) => {
+    // Not awaited: a command run inside a hook the turn waits on is refused; it queues for when the session is idle.
+    if (!e.agentId) void applyRename($)
+    return next(e)
+  })
   on('session.start', async ($, e, next) => {
     bandKey = null
     paneKeys = []
@@ -1405,13 +1423,9 @@ export const register: Register = on => {
       const padOf = (label: string) => taskPanel ? [width([...label][0]!) === 1 ? 1 : 0, width([...label].at(-1)!) === 1 ? 1 : 0] as const : [1, 1] as const
       const handoffLabel = '寫交接文件'
       const chipWidth = (label: string) => width(label) + padOf(label)[0] + padOf(label)[1] + cap * 2
-      const nextLabel = '開下一任'
       const rowWidth = (list: string[]) => list.reduce((sum, label) => sum + chipWidth(label), 0) + list.length - 1
-      // 開下一任 is the one a narrow pane drops; the 照推薦 slot is always reserved, so the others stay put when a recommendation shows up or goes.
-      const full = [handoffLabel, nextLabel, '狀況', '繼續', '照推薦']
-      const showNext = rowWidth(full) <= cols
-      const labels = showNext ? full : full.filter(label => label !== nextLabel)
-      const buttonsWidth = rowWidth(labels)
+      // The 照推薦 slot is always reserved, so the others stay put when a recommendation shows up or goes.
+      const buttonsWidth = rowWidth([handoffLabel, '狀況', '繼續', '照推薦'])
       const button = (key: string, label: string, disabled: boolean, args: string[]) => {
         const [left, right] = padOf(label)
         return (
@@ -1465,7 +1479,6 @@ export const register: Register = on => {
           </Box>
           <Box key="commander-buttons" width={buttonsWidth} height={1} flexDirection="row" columnGap={1} flexShrink={0}>
             {button('handoff', handoffLabel, commanderSending || !!c.handoffBlocked || (!!c.handoff && !['confirmed', 'failed'].includes(c.handoff.state)), ['commander-handoff'])}
-            {showNext && button('next', nextLabel, commanderSending || !!c.nextBlocked, ['commander-next'])}
             {button('say-status', '狀況', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'status'])}
             {button('say-continue', '繼續', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'continue'])}
             {c.recommend ? button('recommend', '照推薦', commanderSending, ['commander-recommend', '--id', c.recommend.id]) : <Box key="commander-slot:recommend" width={chipWidth('照推薦')} height={1} flexShrink={0} />}

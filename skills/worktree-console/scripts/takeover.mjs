@@ -127,6 +127,8 @@ function sessionTitle(session, env) {
   return entries.findLast((e) => e?.type === "custom-title" && (!e.sessionId || e.sessionId === session))?.customTitle ?? null;
 }
 
+export const renameRequestFile = (session) => path.join(consoleHome(), "renames", `${session}.json`);
+
 const HOME_LINE = /^home:[ \t]*([^｜\r\n]+?)[ \t]*(?:｜|$)/;
 const within = (dir, root) => dir === root || dir.startsWith(root + path.sep);
 /**
@@ -283,11 +285,22 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
       } catch {}
       return `要你做：在背景執行 node ${quote(path.join(scripts, "watch.mjs"))} --takeover`;
     });
+    let panel = null;
     if (!launch) {
-      const panel = await panelRow(env, pane, session, verified);
+      panel = await panelRow(env, pane, session, verified);
       step("面板", () => panel);
     }
-    if (tabName) step("Claude session 名稱", () => launch || sessionTitle(session, env) === tabName ? "ok" : `${HANNAH}/rename ${tabName}`);
+    if (tabName) step("Claude session 名稱", () => {
+      if (launch || sessionTitle(session, env) === tabName) return "ok";
+      // A script cannot rename its own Claude session; this pane's mod runs /rename for it when the turn ends.
+      if (session && panel?.startsWith("ok")) {
+        const file = renameRequestFile(session);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        atomic(file, JSON.stringify({ title: tabName, at: new Date().toISOString() }) + "\n");
+        return `ok（這輪結束時面板 mod 自動改名為 ${tabName}；沒改成就打 /rename ${tabName}）`;
+      }
+      return `${HANNAH}/rename ${tabName}`;
+    });
     step("前任", () => {
       if (!gen) return "略過（代數未確認）";
       const fresh = snapshot();

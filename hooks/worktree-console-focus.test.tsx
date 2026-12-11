@@ -56,7 +56,7 @@ const SESSIONS = [
 const STATS = '等待回應 3 | 等待授權 1 | 回覆完畢 1 | 執行中 1 | 封存 1 | 閒置 1'
 const keyOf = (tag: string) => `${tag}@1`
 
-type World = { focus: any; served?: any; sequence: string[]; submits?: string[]; showFails?: boolean; vanishesOnPick?: string; lost?: number; dropped?: string[]; calls: string[][]; toasts: string[]; shown: string[]; writes: Record<string, string>; opened: any[]; hints: (string | undefined)[]; focused: string[]; gate?: Promise<void>; failFocus?: boolean }
+type World = { focus: any; served?: any; sequence: string[]; submits?: string[]; showFails?: boolean; vanishesOnPick?: string; lost?: number; dropped?: string[]; calls: string[][]; toasts: string[]; shown: string[]; writes: Record<string, string>; opened: any[]; hints: (string | undefined)[]; focused: string[]; gate?: Promise<void>; failFocus?: boolean; files?: Record<string, string>; renamed?: string[] }
 type AppearanceConfig = { appearance?: string; theme?: string; motion?: boolean | string }
 const appearanceConfig = new WeakMap<World, AppearanceConfig | string>()
 
@@ -131,7 +131,9 @@ async function start($: any, on: On, world: World, env: Record<string, string> =
     return { value: undefined }
   })
   const clock = mock.clock(on, { now: 1_000 })
-  on('fs.read', async () => {
+  on('fs.read', async (_$, e) => {
+    if (world.files?.[e.path] !== undefined) return { value: world.files[e.path] }
+    if (world.files && e.path.includes('/renames/')) throw new Error('ENOENT')
     const config = appearanceConfig.get(world)
     if (config === undefined) throw new Error('沒有外觀設定')
     return { value: typeof config === 'string' ? config : JSON.stringify(config) }
@@ -152,12 +154,17 @@ async function start($: any, on: On, world: World, env: Record<string, string> =
   })
   on('ui.close', async () => ({ value: undefined }))
   on('session.id', async () => ({ value: 'console-session' }))
+  on('fs.remove', async (_$, e) => {
+    if (world.files) delete world.files[e.path]
+    return { value: undefined }
+  })
   on('fs.write', async (_$, e) => {
     world.writes[e.path] = e.text
     return { value: undefined }
   })
   // Answers /focus-show as the focus-show mod does, with the saved report; `lost` drops that many as a busy console did, answering nothing.
   on('command.run', async (_$, e) => {
+    if (e.command === 'rename') { world.renamed?.push(e.args); return { text: '' } }
     if (world.showFails) throw new Error('no focus-show')
     if (e.command !== 'focus-show') return { text: '' }
     if (world.lost) {
@@ -827,7 +834,7 @@ test('總指揮列的按鈕沒有 Pin／Ping，圖例也沒有它們的說明', 
   await start($, on, w)
   await openPane($)
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
-  expect((await ui.findAll({ type: 'Button' })).filter(node => node.key.startsWith('commander:')).map(node => node.key)).toEqual(['commander:handoff', 'commander:next', 'commander:say-status', 'commander:say-continue'])
+  expect((await ui.findAll({ type: 'Button' })).filter(node => node.key.startsWith('commander:')).map(node => node.key)).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue'])
   expect((await ui.find({ key: 'commander:handoff' }))?.props.label).toBe('寫交接文件')
   await hotkey(ui, 'l')
   const screen = (await texts(ui)).join('\n')
@@ -846,7 +853,7 @@ test('總指揮列有狀況與繼續，照推薦只在有建議時出現，三�
   await openPane($)
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
   const keys = async () => (await ui.findAll({ type: 'Button' })).filter(node => node.key.startsWith('commander:')).map(node => node.key)
-  expect(await keys()).toEqual(['commander:handoff', 'commander:next', 'commander:say-status', 'commander:say-continue'])
+  expect(await keys()).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue'])
   expect((await ui.find({ key: 'commander:say-status' }))!.props.label).toBe('狀況')
   expect((await ui.find({ key: 'commander:say-continue' }))!.props.label).toBe('繼續')
   await ui.press({ key: 'commander:say-status' })
@@ -855,7 +862,7 @@ test('總指揮列有狀況與繼續，照推薦只在有建議時出現，三�
   expect(w.calls.some(args => args[0] === 'commander-recommend')).toBe(false)
   w.focus.commander = commander({ recommend: { id: 'q-deploy', answer: '現在部署' } })
   await clock.advance(POLL_MS)
-  expect(await keys()).toEqual(['commander:handoff', 'commander:next', 'commander:say-status', 'commander:say-continue', 'commander:recommend'])
+  expect(await keys()).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue', 'commander:recommend'])
   expect((await ui.find({ key: 'commander:recommend' }))!.props.label).toBe('照推薦')
   await ui.press({ key: 'commander:recommend' })
   expect(w.calls.filter(args => args[0] === 'commander-recommend')).toEqual([['commander-recommend', '--id', 'q-deploy']])
@@ -900,33 +907,26 @@ test('離座／回座：session 分頁的控制列也有按鈕；總指揮還在
   await ui.unmount()
 })
 
-test('開下一任：按下走 commander-next，狀態列依開啟中／已開／失敗顯示，開啟中與剛開過時停用，窄版收起', async ($, on) => {
-  const w = world(focusOf('perm', [], { taskBoard: taskBoard(), commander: commander() }))
+test('總指揮列沒有「開下一任」：寬版只有寫交接文件、狀況、繼續；額度接力自動開的下一任仍寫在狀態列', async ($, on) => {
+  const at = Date.now()
+  const w = world(focusOf('perm', [], { taskBoard: taskBoard(), commander: commander({ nextBlocked: '下一任開啟中', next: { state: 'opening', at, handoff: '/notes/handoff-rolling.md', auto: 'limit' }, lastAction: { kind: 'next', at, ok: true, reason: null, auto: 'limit' } }) }))
   const clock = await start($, on, w)
   await openPane($)
-  const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
-  expect((await ui.find({ key: 'commander:next' }))!.props.label).toBe('開下一任')
-  await ui.press({ key: 'commander:next' })
-  expect(w.calls.filter(args => args[0] === 'commander-next')).toEqual([['commander-next']])
-  const status = async () => (await ui.find({ key: 'commander-status' }))!.text
-  const at = Date.now()
-  w.focus.commander = commander({ nextBlocked: '下一任開啟中', next: { state: 'opening', at, handoff: '/notes/handoff-rolling.md' }, lastAction: { kind: 'next', at, ok: true, reason: null } })
-  await clock.advance(POLL_MS)
-  expect(await status()).toContain('下一任開啟中（讀 handoff-rolling.md）')
+  const ui = await $.ui.mount({ ...pane(120), surface: 'terminal' })
   expect(await ui.find({ key: 'commander:next' })).toBeFalsy()
-  w.focus.commander = commander({ nextBlocked: '已開下一任', next: { state: 'opened', at, pane: 'w1:p9', name: '任務｜總指揮 v9' }, lastAction: { kind: 'next', at, ok: true, reason: null } })
+  expect((await ui.find({ key: 'commander-buttons' }))!.text).not.toContain('開下一任')
+  expect(await ui.find({ key: 'commander:handoff' })).toBeTruthy()
+  expect(await ui.find({ key: 'commander:say-status' })).toBeTruthy()
+  const status = async () => (await ui.find({ key: 'commander-status' }))!.text
+  expect(await status()).toContain('下一任開啟中（讀 handoff-rolling.md）')
+  w.focus.commander = commander({ next: { state: 'opened', at, pane: 'w1:p9', name: '任務｜總指揮 v9', auto: 'limit' }, lastAction: { kind: 'next', at, ok: true, reason: null, auto: 'limit' } })
   await clock.advance(POLL_MS)
-  expect(await status()).toContain('✓ 已開下一任 任務｜總指揮 v9（w1:p9）')
-  w.focus.commander = commander({ next: { state: 'failed', at, reason: '開新分頁：no-pane' }, lastAction: { kind: 'next', at, ok: true, reason: null } })
+  expect(await status()).toContain('✓ 額度重置後自動開下一任 任務｜總指揮 v9（w1:p9）')
+  w.focus.commander = commander({ next: { state: 'failed', at, reason: '開新分頁：no-pane', auto: 'limit' }, lastAction: { kind: 'next', at, ok: true, reason: null, auto: 'limit' } })
   await clock.advance(POLL_MS)
   expect(await status()).toContain('! 開下一任失敗：開新分頁：no-pane')
-  expect((await ui.find({ key: 'commander:next' }))!.props.label).toBe('開下一任')
+  expect(await ui.find({ key: 'commander:next' })).toBeFalsy()
   await ui.unmount()
-  const narrow = await $.ui.mount({ ...pane(36), surface: 'terminal' })
-  await clock.advance(POLL_MS)
-  expect(await narrow.find({ key: 'commander:next' })).toBeFalsy()
-  expect(await narrow.find({ key: 'commander:say-status' })).toBeTruthy()
-  await narrow.unmount()
 })
 
 test('5 小時額度緊時控制列多一行提示，沒有就不顯示', async ($, on) => {
@@ -4415,4 +4415,23 @@ test('視窗太矮：提示放不下整句時用短句', async ($, on) => {
   const ui = await $.ui.mount({ ...pane(24, 5), surface: 'terminal' })
   expect(await rowText(ui, 'short-notice')).toBe('太矮，少 2 列')
   await ui.unmount()
+})
+
+test('takeover 留下的改名請求：主 session 這輪結束時跑 /rename 一次並刪掉請求；子代理的回合不動', async ($, on) => {
+  const w = world(pending())
+  const file = `${HOME}/renames/console-session.json`
+  w.files = { [file]: JSON.stringify({ title: '報工｜總指揮 v9' }) }
+  w.renamed = []
+  on('turn.complete', async (_$, e) => ({ text: e.answer }))
+  const clock = await start($, on, w, { ORCA_TERMINAL_HANDLE: 'term_self', WORKTREE_CONSOLE_HOME: HOME })
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'sub', reason: 'answer', agentId: 'a1' } as any)
+  await clock.settle()
+  expect(w.renamed).toEqual([])
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'main', reason: 'answer' })
+  await clock.settle()
+  expect(w.renamed).toEqual(['報工｜總指揮 v9'])
+  expect(w.files[file]).toBe(undefined)
+  await $.turn.complete({ answer: 'OK', durationMs: 1, isAborted: false, turnId: 'again', reason: 'answer' })
+  await clock.settle()
+  expect(w.renamed).toEqual(['報工｜總指揮 v9'])
 })

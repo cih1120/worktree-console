@@ -82,7 +82,7 @@ export function commanderPlace({ task, notes, snapshot, env }) {
       try { return [JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))]; } catch { return []; }
     }).filter((entry) => entry.task && normalize(entry.task) === normalize(task) && sameScope(entry));
   } catch {}
-  // The caller bound to this very task is its commander (commander-next, limit relay): open beside it, as before. Otherwise the
+  // The caller bound to this very task is its commander (limit relay): open beside it, as before. Otherwise the
   // task's console members; workers and predecessors are registry members too and must not decide the place.
   const caller = bound.find((entry) => entry.handle === env.HERDR_PANE_ID) && panes.find((p) => p.pane_id === env.HERDR_PANE_ID);
   const readme = notes ? readmeCommander(notes) : {};
