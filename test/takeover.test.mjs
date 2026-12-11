@@ -342,19 +342,26 @@ test("an unconfirmed handoff whose successor pane is gone is voided by the verif
   assert.equal(after.lapsed, "目的分頁已不在，自動作廢");
   assert.deepEqual(after.voidedBy, { host: "herdr", id: "session-one" });
 });
-test("an unconfirmed handoff whose successor pane is still open holds the takeover and becomes one question for Hannah", (t) => {
+// Hannah 2026-12-11 (decision 6926bebb): an unconfirmed commander handoff is never put to her; the commander voids it.
+test("an unconfirmed commander handoff whose successor pane is still open holds the takeover and prints the commands that void it, no question", (t) => {
   const f = fixture(t, { labels: ["別的分頁"] });
   const claim = claimedTask(f, { successorPane: "w1:p50" });
   const result = f.run(); success(result);
-  assert.match(result.stdout, /- 未確認交棒：1 筆；要你做：.*claim cccccccccccc（commander 第 3 代，目的 pane w1:p50）→ 待決題 claim-cccccccccccc/);
+  assert.match(result.stdout, /- 未確認交棒：1 筆；要你做：照下列指令作廢（claim cccccccccccc（commander 第 3 代，目的 pane w1:p50）→ 自己作廢、不問 Hannah：/);
+  assert.match(result.stdout, new RegExp(`authorization record --dir .* --scope ${claim.id} .*claim reconcile --dir .* --id ${claim.id} --void --authorization <授權 id>`));
   assert.match(result.stdout, /status=incomplete/);
-  assert.equal(stateOf(f).claims[0].phase, "unknown");
+  assert.equal(stateOf(f).claims[0].phase, "unknown", "沒作廢前照樣擋著");
+  assert.equal(stateOf(f).questions.length, 0);
+  const task = (...args) => spawnSync(process.execPath, [script, "task", ...args, "--dir", f.task], { env: f.env, encoding: "utf8" });
+  const auth = task("authorization", "record", "--scope", claim.id, "--text", "作廢未確認的總指揮交棒", "--source", "Hannah 2026-12-11：未確認的總指揮交棒由總指揮自己作廢，不問她");
+  success(auth);
+  const authId = stateOf(f).authorizations.at(-1).id;
+  success(task("claim", "reconcile", "--id", claim.id, "--void", "--authorization", authId, "--reason", "接手時未確認"));
+  assert.equal(stateOf(f).claims[0].phase, "void");
   const again = f.run(); success(again);
-  const questions = stateOf(f).questions.filter((question) => question.id === `claim-${claim.id.slice(0, 12)}`);
-  assert.equal(questions.length, 1, "重跑不重複登記");
-  assert.equal(questions[0].status, "open");
+  assert.match(again.stdout, /- 未確認交棒：ok（0 筆）/);
+  assert.equal(stateOf(f).questions.length, 0);
 });
-
 test("the handoff that launched this very pane is confirmed by its verified commander, not asked about", (t) => {
   const f = fixture(t);
   claimedTask(f, { successorPane: "w1:p1" });

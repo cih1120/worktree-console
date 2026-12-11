@@ -191,14 +191,10 @@ test("總指揮綁定有效但上一代 claim 未決：訊息列出 claim、原�
   assert.match(message, /下一步：核對原交棒請求/);
   assert.equal(tabCreates(w.calls()), 0);
   assert.deepEqual(readTask(w.state).claims, [w.staleClaim]);
-  // A claim requested moments ago may still be launching its successor: never voided, put in front of Hannah instead.
-  const id = `claim-${w.staleClaim.id.slice(0, 12)}`;
-  assert.match(message, new RegExp(`已登記待決題 ${id}`));
-  const asked = readTask(w.state).questions.filter((question) => question.id === id);
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].status, "open");
-  assert.match(asked[0].sourceRef, new RegExp(`claim reconcile .*--id ${w.staleClaim.id} --void`));
-  assert.match(asked[0].sourceRef, new RegExp(`authorization record .*--scope ${w.staleClaim.id}`));
+  // A claim requested moments ago may still be launching its successor: never voided, and never a question for Hannah.
+  assert.match(message, /剛送出、接手者可能還在啟動，30 分鐘內不作廢/);
+  assert.doesNotMatch(message, /authorization record/);
+  assert.equal(readTask(w.state).questions.length, 0);
 });
 
 // The stale claim's handoff asked two hours ago; its successor pane w1:p25 is not in the host snapshot.
@@ -227,7 +223,8 @@ test("上一代 claim 的目的分頁已不在、現任總指揮核對通過：�
   assert.equal(readTask(w.state).questions.length, 0, "作廢得掉就不必問 Hannah");
 });
 
-test("目的分頁還在時不自動作廢：擋下、登記一題待決，重跑不重複登記", async (t) => {
+// Hannah 2026-12-11 (decision 6926bebb): the commander voids an unconfirmed commander handoff itself; no question for her.
+test("目的分頁還在時不自動作廢：擋下、印出作廢指令給總指揮，不登記待決", async (t) => {
   const w = world(t);
   ageStaleClaim(w);
   const host = w.hostState();
@@ -236,12 +233,14 @@ test("目的分頁還在時不自動作廢：擋下、登記一題待決，重�
   const file = w.transcript(commander, { message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } });
   const first = JSON.parse(w.handOff(commander, file, w.root).stdout).systemMessage;
   assert.match(first, /自動交棒失敗：卡在「認領交棒」/);
-  assert.match(first, /已登記待決題 claim-/);
+  const id = w.staleClaim.id;
+  assert.match(first, new RegExp(`不問 Hannah：.*authorization record .*--scope ${id} .*claim reconcile .*--id ${id} --void`));
+  assert.doesNotMatch(first, /已登記待決題/);
   const again = w.stop(commander, file, w.root);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(tabCreates(w.calls()), 0);
   assert.equal(readTask(w.state).claims[0].phase, "unknown");
-  assert.equal(readTask(w.state).questions.length, 1);
+  assert.equal(readTask(w.state).questions.length, 0);
 });
 
 test("不是現任總指揮的 session 不能自動作廢別人的 claim", async (t) => {
