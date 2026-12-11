@@ -162,7 +162,7 @@ const DELIVERED = new Set(["exact", "prefix"]);
 /** A real user turn carries the instruction: verbatim, inside a paste wrapper, or followed by text typed meanwhile. */
 export function deliveredInstruction(entries, instruction) {
   const hash = sha256(instruction.trim());
-  return entries.some((entry) => entry?.type === "user" && !entry.isMeta && DELIVERED.has(promptHashMatch(promptText(entry), hash)));
+  return entries.some((entry) => entry.type === "user" && !entry.isMeta && DELIVERED.has(promptHashMatch(promptText(entry), hash)));
 }
 function goalSent(text, hash) {
   const sent = text.match(/^\s*\/goal\s+([\s\S]*)$/) ?? text.match(/<command-name>\/goal<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/);
