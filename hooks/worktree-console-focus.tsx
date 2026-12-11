@@ -1423,13 +1423,9 @@ export const register: Register = on => {
       const padOf = (label: string) => taskPanel ? [width([...label][0]!) === 1 ? 1 : 0, width([...label].at(-1)!) === 1 ? 1 : 0] as const : [1, 1] as const
       const handoffLabel = '寫交接文件'
       const chipWidth = (label: string) => width(label) + padOf(label)[0] + padOf(label)[1] + cap * 2
-      const nextLabel = '開下一任'
       const rowWidth = (list: string[]) => list.reduce((sum, label) => sum + chipWidth(label), 0) + list.length - 1
-      // 開下一任 is the one a narrow pane drops; the 照推薦 slot is always reserved, so the others stay put when a recommendation shows up or goes.
-      const full = [handoffLabel, nextLabel, '狀況', '繼續', '照推薦']
-      const showNext = rowWidth(full) <= cols
-      const labels = showNext ? full : full.filter(label => label !== nextLabel)
-      const buttonsWidth = rowWidth(labels)
+      // The 照推薦 slot is always reserved, so the others stay put when a recommendation shows up or goes.
+      const buttonsWidth = rowWidth([handoffLabel, '狀況', '繼續', '照推薦'])
       const button = (key: string, label: string, disabled: boolean, args: string[]) => {
         const [left, right] = padOf(label)
         return (
@@ -1483,7 +1479,6 @@ export const register: Register = on => {
           </Box>
           <Box key="commander-buttons" width={buttonsWidth} height={1} flexDirection="row" columnGap={1} flexShrink={0}>
             {button('handoff', handoffLabel, commanderSending || !!c.handoffBlocked || (!!c.handoff && !['confirmed', 'failed'].includes(c.handoff.state)), ['commander-handoff'])}
-            {showNext && button('next', nextLabel, commanderSending || !!c.nextBlocked, ['commander-next'])}
             {button('say-status', '狀況', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'status'])}
             {button('say-continue', '繼續', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'continue'])}
             {c.recommend ? button('recommend', '照推薦', commanderSending, ['commander-recommend', '--id', c.recommend.id]) : <Box key="commander-slot:recommend" width={chipWidth('照推薦')} height={1} flexShrink={0} />}
