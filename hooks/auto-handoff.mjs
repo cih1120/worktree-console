@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { cacheHandoffActor, checkMutation, readCommanderScope, scopeStatePath } from "../skills/worktree-console/scripts/commander-scope.mjs";
 import { beginSourceHandoff, handoffRole, recordTaskPane, markTaskHandoffUnknown, inspectTaskHandoff, handoffPayloadHash, confirmTaskHandoff, closeTaskSource } from "../skills/worktree-console/scripts/task-handoff.mjs";
 import { readTask } from "../skills/worktree-console/scripts/task-store.mjs";
+import { deliveredInstruction } from "../skills/worktree-console/scripts/task-claims.mjs";
 import { bindTask, hasOwnEntry, unbindTask } from "../skills/worktree-console/scripts/task-home.mjs";
 import { GLOBAL_CONSOLE_TEXT, boundConsoleText, consoleRoleFor } from "./console-handoff-role.mjs";
 import { backgroundItems, backgroundSection, describeBackground, waitForBackground } from "./handoff-background.mjs";
@@ -636,7 +637,8 @@ export function paneTranscript(pane) {
   return { status: got.result.agent.agent_status, entries: entries.filter((e) => !e.isSidechain && (e.type === "user" || e.type === "assistant")) };
 }
 
-export const received = (entries, instruction) => entries.some((e) => e.type === "user" && !e.isMeta && textOf(e.message?.content).trim() === instruction.trim());
+// The prompt may land as a paste or with text typed meanwhile after it (報工 v294→v295, 2026-12-11); a whole-text compare missed it.
+export const received = (entries, instruction) => deliveredInstruction(entries, instruction);
 
 function herdrScreen(pane) {
   const res = herdr(["pane", "read", pane, "--source", "visible"], { raw: true });

@@ -51,8 +51,10 @@ function converse(agent, text) {
   const file = path.join(tdir, "fake-project", `${agent.agent_session.value}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const ts = new Date().toISOString();
+  // FAKE_HERDR_PASTE_PROMPT: a long prompt lands the way Claude Code records a paste (報工 v294→v295, 2026-12-11).
+  const content = process.env.FAKE_HERDR_PASTE_PROMPT ? `\n\n<pasted_content id="c63d">\n${text}\n</pasted_content id="c63d">\n` : text;
   const lines = [
-    { type: "user", timestamp: ts, message: { role: "user", content: text } },
+    { type: "user", timestamp: ts, sessionId: agent.agent_session.value, message: { role: "user", content } },
     { type: "assistant", timestamp: ts, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "依交棒說明：好的。" }] } },
   ];
   fs.appendFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");

@@ -1,11 +1,12 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readTask, withTaskLock, fail } from "./task-store.mjs";
 import { reserveCommanderHandoff, recordHandoff, acceptHandoff, sameIdentity, unsettledClaims, voidVacantClaim, confirmBySuccessor } from "./task-claims.mjs";
-import { currentCommander, herdrKey, normalize, readCommanderScope, taskIdentity } from "./commander-scope.mjs";
+import { currentCommander, herdrKey, normalize, readCommanderScope, readTakeoverReceipts, taskIdentity } from "./commander-scope.mjs";
 import { protectOwnerRuns } from "./task-runs.mjs";
 import { executeTaskCommand } from "./task-commands.mjs";
 import { validateTaskState } from "./task-schema.mjs";
@@ -83,13 +84,58 @@ export function vacantReason(claim, snapshot, now = Date.now(), env = process.en
   return VACANT_REASON;
 }
 
+const projectsDir = (env) => env.CLAUDE_PROJECTS_DIR || path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+function transcriptOf(session, env) {
+  try {
+    for (const dir of fs.readdirSync(projectsDir(env))) {
+      const file = path.join(projectsDir(env), dir, `${session}.jsonl`);
+      if (fs.existsSync(file)) return file;
+    }
+  } catch {}
+  return null;
+}
+
+/** Sessions that may hold the claim's takeover prompt: its recorded successor, the agent in its successor pane, a takeover there since. */
+function successorCandidates(root, claim, snapshot, env) {
+  const ids = claim.hostIds ?? {};
+  const sessions = [claim.successor?.id];
+  if (ids.successorPane && snapshot && sameServer(claim, env)) {
+    const agent = (snapshot.agents ?? []).find((entry) => entry.pane_id === ids.successorPane);
+    if (agent?.agent_session?.kind === "id") sessions.push(agent.agent_session.value);
+  }
+  const asked = Date.parse(claim.handoffRequest?.requestedAt);
+  try {
+    for (const receipt of readTakeoverReceipts(root)) if (ids.successorPane && receipt.pane === ids.successorPane && Date.parse(receipt.at) >= asked) sessions.push(receipt.session);
+  } catch {}
+  return [...new Set(sessions.filter((session) => typeof session === "string" && session && session !== claim.owner?.id))];
+}
+
 /**
- * Settles what a proven current commander can on the commander chain: a claim whose successor is gone is voided, one
- * launched into this commander's own pane is confirmed. Worker chains lapse on their own (`lapsedWorkerClaim`).
+ * Confirms an unsettled claim on its successor's own transcript, the evidence `claim reconcile --confirm` takes: the
+ * source's delivery check can miss a prompt that did arrive (a paste, a slow first turn) and leave the chain blocked.
+ */
+export function confirmLateClaim(root, claim, actor, snapshot, env = process.env) {
+  for (const session of successorCandidates(root, claim, snapshot, env)) {
+    const evidence = transcriptOf(session, env);
+    if (!evidence) continue;
+    try {
+      executeTaskCommand(root, "claim reconcile", { commandId: `claim:${claim.id}:late:${session}`, expectedRevision: readTask(root).revision, actor,
+        data: { id: claim.id, action: "confirm", evidence } });
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+/**
+ * Settles what a proven current commander can on the commander chain: a claim whose successor's transcript shows the
+ * takeover prompt is confirmed, a claim whose successor is gone is voided, one launched into this commander's own pane is
+ * confirmed. Worker chains lapse on their own (`lapsedWorkerClaim`).
  */
 export function settleCommanderClaims(root, actor, pane, snapshot, env = process.env) {
   const settled = [];
   for (const claim of unsettledClaims(readTask(root)).filter((entry) => entry.role === "commander")) {
+    if (confirmLateClaim(root, claim, actor, snapshot, env)) { settled.push({ claim, action: "confirm" }); continue; }
     // The source confirms its own launch (after /goal, up to ten minutes); only a claim past that is the successor's to settle.
     if (isSuccessorHere(claim, pane, actor.id, env)) {
       if (!settling(claim) && confirmBySuccessor(root, claim.id, actor, claim)) settled.push({ claim, action: "confirm" });
@@ -170,6 +216,9 @@ export function beginTaskHandoff(root, owner, requestId, hostIds, role = "comman
   } catch (error) {
     const pending = error.pendingClaim;
     if (!pending) throw error;
+    if (confirmLateClaim(root, pending, owner, owner.host === "herdr" ? herdrSnapshot() : null)) {
+      return { root, owner, ...reserveCommanderHandoff(root, request, prove), settled: { claim: pending.id, action: "confirm" } };
+    }
     // The current commander settles a claim nobody else can: launched into its own pane (confirm), or into a pane now gone (void).
     if (role === "commander" && owner.host === "herdr" && provenCommander(root, owner, hostIds)) {
       if (isSuccessorHere(pending, hostIds.pane, owner.id) && !settling(pending) && confirmBySuccessor(root, pending.id, owner, pending)) return { root, owner, ...reserveCommanderHandoff(root, request, prove), settled: { claim: pending.id, action: "confirm" } };

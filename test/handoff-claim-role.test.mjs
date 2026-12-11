@@ -364,3 +364,76 @@ test("總指揮的 shell cwd 漂到子資料夾時，接手分頁開在舊分頁
   assert.equal(create[create.indexOf("--cwd") + 1], w.root);
   assert.equal(readTask(w.state).claims.find((claim) => claim.generation === 7)?.phase, "confirmed");
 });
+
+// 報工 v294→v295（2026-12-11）: the takeover prompt reached the successor as a paste (`\n\n<pasted_content …>…`), the
+// delivery check compared whole text, and the handoff failed while the successor was already working.
+test("接手指令以貼上內容送達時，送達檢查照樣認得並完成交棒", async (t) => {
+  const w = world(t);
+  process.env.FAKE_HERDR_PASTE_PROMPT = "1";
+  t.after(() => { delete process.env.FAKE_HERDR_PASTE_PROMPT; });
+  const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  assert.equal(readTask(w.state).claims.find((claim) => claim.role === "worker:a")?.phase, "confirmed");
+});
+
+test("deliveredInstruction 認得貼上包裝與接在後面打的字，不認別的指令", async () => {
+  const { deliveredInstruction } = await import("../skills/worktree-console/scripts/task-claims.mjs");
+  const instruction = "接手交棒：先完整讀 /x/handoff-v3.md ，照做。";
+  const user = (content) => ({ type: "user", message: { role: "user", content } });
+  assert.equal(deliveredInstruction([user(instruction)], instruction), true);
+  assert.equal(deliveredInstruction([user(`\n\n<pasted_content id="c63d">\n${instruction}\n</pasted_content id="c63d">\n`)], instruction), true);
+  assert.equal(deliveredInstruction([user([{ type: "text", text: `${instruction}\n\n順便看一下 CI` }])], instruction), true);
+  assert.equal(deliveredInstruction([user("接手交棒：先完整讀 /x/handoff-v2.md ，照做。")], instruction), false);
+  assert.equal(deliveredInstruction([{ ...user(instruction), isMeta: true }], instruction), false);
+});
+
+// The successor of the stale generation-6 claim is still in its pane w1:p25 and its transcript holds the takeover prompt
+// (pasted, naming a renamed note rather than the source session): the claim is confirmed on that evidence.
+function lateSuccessor(w) {
+  const instruction = "接手交棒：先完整讀 /notes/handoff-v294.md ，第一則回覆先引用進度。";
+  const saved = readTask(w.state);
+  const claim = saved.claims[0];
+  claim.handoffRequest.requestedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  claim.hostIds.promptHash = createHash("sha256").update(instruction).digest("hex");
+  fs.writeFileSync(path.join(w.state, "task-state.json"), JSON.stringify(saved));
+  const host = w.hostState();
+  host.panes.push({ pane_id: "w1:p25", tab_id: "w1:p25-tab", workspace_id: "w1", cwd: w.root, foreground_cwd: w.root, label: "接手中" });
+  host.agents.push({ pane_id: "w1:p25", agent: "claude", agent_status: "idle", agent_session: { kind: "id", value: "late-successor" } });
+  fs.writeFileSync(path.join(w.root, "host", "state.json"), JSON.stringify(host));
+  const transcript = path.join(w.root, "projects", "late", "late-successor.jsonl");
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, JSON.stringify({ type: "user", sessionId: "late-successor", timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+    message: { role: "user", content: `\n\n<pasted_content id="c63d">\n${instruction}\n</pasted_content id="c63d">\n` } }) + "\n");
+  return { claim, transcript };
+}
+
+test("送達沒確認的總指揮交棒，接手者 transcript 晚到：下一次交棒自動以 transcript 確認並照常交棒", async (t) => {
+  const w = world(t);
+  const { claim, transcript } = lateSuccessor(w);
+  const file = w.transcript(commander, { message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } });
+  const done = w.handOff(commander, file, w.root);
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  const claims = readTask(w.state).claims;
+  const old = claims.find((entry) => entry.id === claim.id);
+  assert.equal(old.phase, "confirmed");
+  assert.deepEqual(old.successor, { host: "herdr", id: "late-successor" });
+  assert.equal(old.reconciled.action, "confirm");
+  assert.equal(old.reconciled.evidence, transcript);
+  assert.equal(claims.find((entry) => entry.generation === 7)?.phase, "confirmed");
+  assert.equal(readTask(w.state).questions.length, 0);
+});
+
+test("接手時（takeover）也以晚到的 transcript 確認總指揮未確認交棒", async (t) => {
+  const { settleCommanderClaims } = await import("../skills/worktree-console/scripts/task-handoff.mjs");
+  const w = world(t);
+  const { claim } = lateSuccessor(w);
+  const env = w.env(commander);
+  const saved = { ...process.env };
+  Object.assign(process.env, env);
+  t.after(() => { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); });
+  const settled = settleCommanderClaims(w.state, { host: "herdr", id: commander.session }, commander.pane, w.hostState(), env);
+  assert.deepEqual(settled.map((entry) => [entry.claim.id, entry.action]), [[claim.id, "confirm"]]);
+  assert.deepEqual(readTask(w.state).claims[0].successor, { host: "herdr", id: "late-successor" });
+});
+
