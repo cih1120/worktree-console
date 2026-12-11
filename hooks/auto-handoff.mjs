@@ -6,8 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cacheHandoffActor, checkMutation, readCommanderScope, scopeStatePath } from "../skills/worktree-console/scripts/commander-scope.mjs";
-import { beginSourceHandoff, handoffRole, recordTaskPane, markTaskHandoffUnknown, inspectTaskHandoff, handoffPayloadHash, confirmTaskHandoff, closeTaskSource } from "../skills/worktree-console/scripts/task-handoff.mjs";
+import { beginSourceHandoff, confirmOwnArrival, handoffRole, unclaimedSource, recordTaskPane, markTaskHandoffUnknown, inspectTaskHandoff, handoffPayloadHash, confirmTaskHandoff, closeTaskSource } from "../skills/worktree-console/scripts/task-handoff.mjs";
 import { readTask } from "../skills/worktree-console/scripts/task-store.mjs";
+import { deliveredInstruction as received } from "../skills/worktree-console/scripts/task-claims.mjs";
 import { bindTask, hasOwnEntry, unbindTask } from "../skills/worktree-console/scripts/task-home.mjs";
 import { GLOBAL_CONSOLE_TEXT, boundConsoleText, consoleRoleFor } from "./console-handoff-role.mjs";
 import { backgroundItems, backgroundSection, describeBackground, waitForBackground } from "./handoff-background.mjs";
@@ -109,6 +110,8 @@ const configFile = () => path.join(handoffHome(), "config.json");
 const stateFile = (id) => scopeStatePath(handoffHome(), path.join("sessions", `${id}.json`), currentScope());
 export const notePath = (id) => scopeStatePath(handoffHome(), path.join("notes", `${id}.md`), currentScope());
 const eventFile = (id) => scopeStatePath(handoffHome(), path.join("events", `${id}.json`), currentScope());
+// The event file keeps one record per session, rewritten each step; every failed or unconfirmed handoff is also appended here.
+const failureLog = () => scopeStatePath(handoffHome(), "handoff-failures.jsonl", currentScope());
 
 export function readConfig() {
   const c = readJson(configFile(), {});
@@ -474,6 +477,15 @@ function updateEvent(id, patch) {
   writeJson(file, { ...readJson(file, {}), ...patch, updatedAt: Date.now() });
 }
 
+function logFailure(ctx, row) {
+  try {
+    const file = failureLog();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), session: ctx.session, oldHandle: ctx.oldHandle, cwd: ctx.cwd,
+      newHandle: ctx.newHandle ?? null, claimId: ctx.taskHandoff?.claim?.id ?? null, cache: !!ctx.cache, ...row })}\n`);
+  } catch {}
+}
+
 function isRegisteredConsole(handle) {
   const list = readJson(consoleRegistry(), []);
   return Array.isArray(list) && list.includes(handle);
@@ -497,6 +509,7 @@ function failer(ctx) {
     if (ctx.preBound && ctx.newHandle) { try { unbindTask({ ...process.env, HERDR_PANE_ID: ctx.newHandle }); } catch {} }
     try { markTaskHandoffUnknown(ctx.taskHandoff); } catch (error) { detail = `${detail ?? ""}；${error.message}`; }
     updateEvent(session, { status: "failed", step, detail });
+    logFailure(ctx, { status: "failed", step, detail });
     // Before a successor started nothing is in doubt; after that the flag stays so no dispatch starts in a source that may be superseded.
     if (ctx.flag && !ctx.started) releaseFlag(ctx.flag);
     tellUser(
@@ -636,7 +649,8 @@ export function paneTranscript(pane) {
   return { status: got.result.agent.agent_status, entries: entries.filter((e) => !e.isSidechain && (e.type === "user" || e.type === "assistant")) };
 }
 
-export const received = (entries, instruction) => entries.some((e) => e.type === "user" && !e.isMeta && textOf(e.message?.content).trim() === instruction.trim());
+// The prompt may land as a paste or with text typed meanwhile after it (報工 v294→v295, 2026-12-11); a whole-text compare missed it.
+export { received };
 
 function herdrScreen(pane) {
   const res = herdr(["pane", "read", pane, "--source", "visible"], { raw: true });
@@ -686,12 +700,26 @@ async function herdrHandoff(ctx) {
     const task = currentScope().task;
     const owner = { host: "herdr", id: session };
     const ids = { pane: oldHandle, session, socket: process.env.HERDR_SOCKET_PATH ?? "", scope: process.env.HERDR_SESSION ?? "" };
-    // A line's worker is followed by a plain worker, even when it was bound or registered as a console by hand.
-    if (task && fs.existsSync(path.join(task, "task-state.json")) && handoffRole(task, owner, ids)?.startsWith("worker:")) role = { kind: "none", task: null };
+    const tracked = !!task && fs.existsSync(path.join(task, "task-state.json"));
+    // A successor whose own arrival went unconfirmed settles it first; until then nothing on record names its line or generation.
+    if (tracked) confirmOwnArrival(task, owner, ids);
+    const chain = tracked ? handoffRole(task, owner, ids) : null;
+    // Only the commander is followed by a commander: a line's worker, or a bound session that is neither (its line not
+    // found, not the newest takeover), is followed by a plain worker, even when it was bound or registered by hand.
+    if (tracked && chain !== "commander") role = { kind: "none", task: null };
     instruction = takeoverInstruction({ note, question, goal, role, cache });
-    taskHandoff = beginSourceHandoff(task, owner, `handoff:${session}`, {
-      ...ids, promptHash: handoffPayloadHash(instruction), goalHash: goal ? handoffPayloadHash(goal) : null,
-    }, currentScope().identity);
+    // A worker the task does not bind and no line names hands off to a successor in its own folder without a claim, as a
+    // session outside any task does, instead of being refused and left running past its limit (報工 admin-density,
+    // jl-attachments, 2026-12-10/11). A bound one that is not the current commander is still refused by beginSourceHandoff.
+    if (tracked && !chain && unclaimedSource(task, owner, ids)) {
+      taskHandoff = null;
+      updateEvent(session, { unclaimed: "沒有綁定、也對不上工作線：不認領，同資料夾自己交棒" });
+      logFailure(ctx, { status: "unclaimed", step: "認領交棒" });
+    } else {
+      taskHandoff = beginSourceHandoff(task, owner, `handoff:${session}`, {
+        ...ids, promptHash: handoffPayloadHash(instruction), goalHash: goal ? handoffPayloadHash(goal) : null,
+      }, currentScope().identity);
+    }
     ctx.taskHandoff = taskHandoff;
   } catch (error) { return fail("認領交棒", error.message); }
   if (taskHandoff && !taskHandoff.launch) {
@@ -712,6 +740,7 @@ async function herdrHandoff(ctx) {
     }
     markTaskHandoffUnknown(taskHandoff);
     updateEvent(session, { status: "unknown", claimId: taskHandoff.claim.id, newHandle: observed?.pane, inspected: snapshot.ok });
+    logFailure(ctx, { status: "unknown", step: "核對原交棒請求", newHandle: observed?.pane ?? null });
     ctx.started = true;
     return tellUser(`交棒結果未確認；請核對原交棒請求，未另開分頁。${ctx.flag ? `\n${flagKeptNotice(ctx.flag)}` : ""}`);
   }

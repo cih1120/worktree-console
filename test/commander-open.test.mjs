@@ -202,6 +202,34 @@ test("with --notes and no --name the base name is the notes README's 任務 fiel
   assert.match(res.out, /name: claude-pers…｜總指揮 v43\n/);
 });
 
+// 報工 v294→v295（2026-12-11）: a long takeover prompt is recorded as a paste and was reported as never delivered.
+test("a takeover prompt recorded as a paste counts as delivered", (t) => {
+  const f = fixture(t);
+  f.env.FAKE_HERDR_PASTE_PROMPT = "1";
+  const res = f.run("--dir", f.task);
+  assert.equal(res.code, 0, res.out + res.err);
+  assert.match(res.out, /^terminal: /);
+});
+
+test("a different takeover prompt recorded as a paste is still named as different content", (t) => {
+  const f = fixture(t);
+  const wrapper = path.join(f.dir, "different-paste.mjs");
+  fs.writeFileSync(wrapper, `#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args[0] === "agent" && args[1] === "prompt") args[3] = ${JSON.stringify(TAKEOVER_HEAD)} + "截斷的接手指令";
+const result = spawnSync(process.execPath, [${JSON.stringify(fakeHerdr)}, ...args], { encoding: "utf8" });
+process.stdout.write(result.stdout);
+process.stderr.write(result.stderr);
+process.exit(result.status);
+`);
+  fs.chmodSync(wrapper, 0o755);
+  Object.assign(f.env, { HERDR_BIN: wrapper, FAKE_HERDR_PASTE_PROMPT: "1" });
+  const result = f.run("--dir", f.task);
+  assert.equal(result.code, 1);
+  assert.match(result.out, /新 session 收到的接手指令與送出內容不同（可能被截斷）/);
+});
+
 test("unreadable transcript is reported as unconfirmed, not as not delivered", (t) => {
   const f = fixture(t, { transcripts: false });
   const result = f.run("--dir", f.task);

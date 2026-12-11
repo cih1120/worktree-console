@@ -5,7 +5,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readTask, withTaskLock, fail } from "./task-store.mjs";
 import { reserveCommanderHandoff, recordHandoff, acceptHandoff, sameIdentity, unsettledClaims, voidVacantClaim, confirmBySuccessor } from "./task-claims.mjs";
-import { currentCommander, herdrKey, normalize, readCommanderScope, taskIdentity } from "./commander-scope.mjs";
+import { currentCommander, herdrKey, isTakeover, newestTakeover, normalize, parseReceipt, readCommanderScope, readTakeoverReceipts, scopePaths, taskIdentity } from "./commander-scope.mjs";
+import { transcriptOf } from "./cache-idle.mjs";
 import { protectOwnerRuns } from "./task-runs.mjs";
 import { executeTaskCommand } from "./task-commands.mjs";
 import { validateTaskState } from "./task-schema.mjs";
@@ -35,12 +36,67 @@ function workerLine(root, owner, { pane, socket = "", scope = "" } = {}) {
   const receipt = registry.receipts.find((r) => r.host === "herdr" && r.session === owner.id && r.handle === pane && r.scope === key
     && taskIdentity(r.task) === taskIdentity(normalize(root)));
   if (receipt) return receipt.line;
+  const relayed = receiptLine(root, owner, key, pane);
+  if (relayed) return relayed;
   const claims = readTask(root).claims;
   const latest = claims.find((claim) => claim.role.startsWith(WORKER) && claim.phase === "confirmed" && sameIdentity(claim.successor, owner)
     && claim.hostIds.successorPane === pane && claim.hostIds.socket === socket && claim.hostIds.scope === scope
     && !claims.some((other) => other.role === claim.role && other.generation > claim.generation));
   return latest ? latest.role.slice(WORKER.length) : null;
 }
+
+// A doc relay's receipt records no worktree (`worktree=-`), so the console's ownership listing skips it; it still names
+// this session's line (報工 admin-density, 2026-12-11). The line is this session's only while the newest receipt on that
+// line names it; receipts are ordered by when they were written, since a doc relay records no gen.
+function receiptLine(root, owner, key, pane) {
+  const dir = scopePaths().receipts;
+  const files = [];
+  for (const [folder, suffix] of [[path.join(dir, "spawned"), ".receipt"], [dir, ".handed-off"]]) {
+    try { for (const name of fs.readdirSync(folder)) if (name.endsWith(suffix)) files.push(path.join(folder, name)); } catch {}
+  }
+  const task = taskIdentity(normalize(root));
+  const newest = new Map();
+  for (const file of files) {
+    let receipt, at;
+    try { receipt = parseReceipt(fs.readFileSync(file, "utf8")); at = fs.statSync(file).mtimeMs; } catch { continue; }
+    if (receipt.host !== "herdr" || receipt.scope !== key) continue;
+    const doc = normalize(receipt.doc);
+    const cut = doc?.lastIndexOf(`${path.sep}lines${path.sep}`) ?? -1;
+    const parts = cut > 0 ? path.relative(path.join(doc.slice(0, cut), "lines"), doc).split(path.sep) : [];
+    if (parts.length < 2 || taskIdentity(doc.slice(0, cut)) !== task) continue;
+    if (!newest.has(parts[0]) || at > newest.get(parts[0]).at) newest.set(parts[0], { receipt, at });
+  }
+  for (const [line, { receipt }] of newest) if (receipt.session === owner.id && receipt.handle === pane) return line;
+  return null;
+}
+
+// A worker may be bound to the task too (its brief runs task-bind). A task that records takeovers names its commander: the
+// newest takeover's session in its pane, or the session a commander handoff requested after that takeover launched (it has
+// not run takeover yet). A predecessor left in its old pane is neither. Throws when the takeover records cannot be read.
+function commanderHere(root, owner, { pane, socket = "", scope = "" }) {
+  const newest = newestTakeover(root);
+  if (!newest) return true;
+  if (isTakeover(newest, { sessionId: owner.id, pane, socket, scope })) return true;
+  const chain = readTask(root).claims.filter((claim) => claim.role === "commander");
+  const last = chain.reduce((top, claim) => (!top || claim.generation > top.generation ? claim : top), null);
+  if (!last || last.phase === "void" || !(Date.parse(last.handoffRequest?.requestedAt) > Date.parse(newest.at))) return false;
+  const ids = last.hostIds ?? {};
+  if (last.successor) return sameIdentity(last.successor, owner);
+  return ids.successorPane === pane && ids.socket === socket && ids.scope === scope;
+}
+
+/**
+ * Whether this source may hand off without a claim, as a session outside any task does: only one the task's registry does
+ * not bind at all. A bound session that is no commander and no line's worker is refused, and so is one whose registry or
+ * takeover records cannot be read.
+ */
+export function unclaimedSource(root, owner, hostIds) {
+  const registry = readCommanderScope({ selfHandle: hostIds.pane, sessionId: owner.id, socketPath: hostIds.socket, socketSession: hostIds.scope ?? "" });
+  return !registry.reason && !bindingOf(registry, root, owner, hostIds);
+}
+const bindingOf = (registry, root, owner, hostIds) => registry.entries.find((r) => r.handle === hostIds.pane && r.session_id === owner.id
+  && r.scope.socket_path === normalize(hostIds.socket) && r.scope.session === (hostIds.scope ?? "")
+  && taskIdentity(r.task) === taskIdentity(normalize(root)));
 
 // Which chain a source hands off on. The line wins over a binding, so a worker bound by hand never takes the commander chain;
 // a scope delegated to the source (the watcher's cache handoff, the console's interview handoff) proves neither.
@@ -50,9 +106,8 @@ export function handoffRole(root, owner, hostIds) {
   if (line) return `${WORKER}${line}`;
   // Only this exact pane and session bound to the task; a stale entry left on a reused pane names someone else.
   const registry = readCommanderScope({ selfHandle: hostIds.pane, sessionId: owner.id, socketPath: hostIds.socket, socketSession: hostIds.scope ?? "" });
-  return !registry.reason && registry.entries.some((r) => r.handle === hostIds.pane && r.session_id === owner.id
-    && r.scope.socket_path === normalize(hostIds.socket) && r.scope.session === (hostIds.scope ?? "")
-    && taskIdentity(r.task) === taskIdentity(normalize(root))) ? "commander" : null;
+  if (registry.reason || !bindingOf(registry, root, owner, hostIds)) return null;
+  try { return commanderHere(root, owner, hostIds) ? "commander" : null; } catch { return null; }
 }
 
 // A handoff may still be starting its successor (a first turn waits up to ten minutes); only an older one is judged.
@@ -83,14 +138,62 @@ export function vacantReason(claim, snapshot, now = Date.now(), env = process.en
   return VACANT_REASON;
 }
 
+/** Sessions that may hold the claim's takeover prompt: its recorded successor, the agent in its successor pane, a takeover there since. */
+function successorCandidates(root, claim, snapshot, env) {
+  const ids = claim.hostIds ?? {};
+  const sessions = [claim.successor?.id];
+  if (ids.successorPane && snapshot && sameServer(claim, env)) {
+    const agent = (snapshot.agents ?? []).find((entry) => entry.pane_id === ids.successorPane);
+    if (agent?.agent_session?.kind === "id") sessions.push(agent.agent_session.value);
+  }
+  const asked = Date.parse(claim.handoffRequest?.requestedAt);
+  try {
+    for (const receipt of readTakeoverReceipts(root)) if (ids.successorPane && receipt.pane === ids.successorPane && Date.parse(receipt.at) >= asked) sessions.push(receipt.session);
+  } catch {}
+  return [...new Set(sessions.filter((session) => typeof session === "string" && session && session !== claim.owner?.id))];
+}
+
 /**
- * Settles what a proven current commander can on the commander chain: a claim whose successor is gone is voided, one
- * launched into this commander's own pane is confirmed. Worker chains lapse on their own (`lapsedWorkerClaim`).
+ * Confirms an unsettled claim on its successor's own transcript, the evidence `claim reconcile --confirm` takes: the
+ * source's delivery check can miss a prompt that did arrive (a paste, a slow first turn) and leave the chain blocked.
+ */
+export function confirmLateClaim(root, claim, actor, snapshot, env = process.env) {
+  for (const session of successorCandidates(root, claim, snapshot, env)) {
+    const evidence = transcriptOf(session, env);
+    if (!evidence) continue;
+    try {
+      executeTaskCommand(root, "claim reconcile", { commandId: `claim:${claim.id}:late:${session}`, expectedRevision: readTask(root).revision, actor,
+        data: { id: claim.id, action: "confirm", evidence } });
+      return true;
+    } catch (error) { if (!LATE_MISSES.has(error.code)) throw error; }
+  }
+  return false;
+}
+// What a candidate that is not the successor, or a claim settled meanwhile, answers; anything else is a real failure.
+const LATE_MISSES = new Set(["CLAIM_EVIDENCE", "SUCCESSOR_CONFLICT", "CLAIM_SETTLED"]);
+
+/**
+ * The successor of a handoff whose delivery check missed it confirms that handoff from its own transcript before it hands
+ * off in turn; until then no receipt or confirmed claim names its line (a worker) or its generation (the commander).
+ */
+export function confirmOwnArrival(root, owner, hostIds) {
+  const mine = unsettledClaims(readTask(root)).filter((claim) => isSuccessorHere(claim, hostIds.pane, owner.id));
+  if (!mine.length) return;
+  const snapshot = herdrSnapshot();
+  for (const claim of mine) confirmLateClaim(root, claim, owner, snapshot);
+}
+
+/**
+ * Settles what a proven current commander can on the commander chain: a claim whose successor's transcript shows the
+ * takeover prompt is confirmed, a claim whose successor is gone is voided, one launched into this commander's own pane is
+ * confirmed. Worker chains lapse on their own (`lapsedWorkerClaim`).
  */
 export function settleCommanderClaims(root, actor, pane, snapshot, env = process.env) {
   const settled = [];
   for (const claim of unsettledClaims(readTask(root)).filter((entry) => entry.role === "commander")) {
-    // The source confirms its own launch (after /goal, up to ten minutes); only a claim past that is the successor's to settle.
+    // Transcript evidence settles a claim at any age: the confirm requires the /goal too when the handoff carried one.
+    if (confirmLateClaim(root, claim, actor, snapshot, env)) { settled.push({ claim, action: "confirm" }); continue; }
+    // Without it, the source confirms its own launch (after /goal, up to ten minutes); only a claim past that is the successor's to settle.
     if (isSuccessorHere(claim, pane, actor.id, env)) {
       if (!settling(claim) && confirmBySuccessor(root, claim.id, actor, claim)) settled.push({ claim, action: "confirm" });
       continue;
@@ -170,6 +273,9 @@ export function beginTaskHandoff(root, owner, requestId, hostIds, role = "comman
   } catch (error) {
     const pending = error.pendingClaim;
     if (!pending) throw error;
+    if (confirmLateClaim(root, pending, owner, owner.host === "herdr" ? herdrSnapshot() : null)) {
+      return { root, owner, ...reserveCommanderHandoff(root, request, prove), settled: { claim: pending.id, action: "confirm" } };
+    }
     // The current commander settles a claim nobody else can: launched into its own pane (confirm), or into a pane now gone (void).
     if (role === "commander" && owner.host === "herdr" && provenCommander(root, owner, hostIds)) {
       if (isSuccessorHere(pending, hostIds.pane, owner.id) && !settling(pending) && confirmBySuccessor(root, pending.id, owner, pending)) return { root, owner, ...reserveCommanderHandoff(root, request, prove), settled: { claim: pending.id, action: "confirm" } };
@@ -193,7 +299,7 @@ export function beginTaskHandoff(root, owner, requestId, hostIds, role = "comman
 export function beginSourceHandoff(root, owner, requestId, hostIds, actor) {
   if (!root || !fs.existsSync(path.join(root, "task-state.json"))) return null;
   const role = handoffRole(root, owner, hostIds);
-  if (!role) fail("CLAIM_ROLE", "無法確認交棒來源是本任務總指揮或哪條工作線（沒有本任務綁定、對得上的工作線回條或該線交棒紀錄），未認領、未另開分頁");
+  if (!role) fail("CLAIM_ROLE", "無法確認交棒來源是本任務現任總指揮或哪條工作線（總指揮要綁定本任務、且是最新一代接手紀錄或之後交棒的接手者，綁定後先跑 takeover；工作線要有對得上的回條或該線交棒紀錄），未認領、未另開分頁");
   if (role === "commander") return beginTaskHandoff(root, owner, requestId, hostIds, role);
   if (!actor) fail("CLAIM_ROLE", "工作線交棒缺少委任的總指揮範圍，未認領、未另開分頁");
   return beginTaskHandoff(root, owner, requestId, { ...hostIds, actor }, role);

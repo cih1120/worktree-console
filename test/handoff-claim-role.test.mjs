@@ -255,16 +255,23 @@ test("不是現任總指揮的 session 不能自動作廢別人的 claim", async
   assert.equal(readTask(w.state).claims[0].phase, "unknown");
 });
 
-test("沒有綁定、回條或工作線交棒紀錄的委任 session 不得認領任何 claim", async (t) => {
+// 報工 admin-density／jl-attachments（2026-12-10/11）were refused here and kept running past their limit.
+test("沒有綁定、回條或工作線交棒紀錄的委任 session 不認領任何 claim，在同一個資料夾自己交棒", async (t) => {
   const w = world(t);
   // The worktree still belongs to the task (scope check passes), but the line's receipt names another session.
   const receipt = path.join(w.root, "receipts", "spawned", "a.receipt");
   fs.writeFileSync(receipt, fs.readFileSync(receipt, "utf8").replace(`session=${workers.a.session}`, "session=someone-else"));
   const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
   const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
-  assert.match(JSON.parse(done.stdout).systemMessage, /自動交棒失敗：卡在「認領交棒」（無法確認交棒來源/);
-  assert.equal(tabCreates(w.calls()), 0);
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  assert.equal(tabCreates(w.calls()), 1);
   assert.deepEqual(readTask(w.state).claims, [w.staleClaim]);
+  const create = w.calls().find((call) => call[0] === "tab" && call[1] === "create");
+  assert.equal(create[create.indexOf("--cwd") + 1], path.join(w.root, "wt-a"));
+  const sent = w.sends().find((entry) => entry.text.startsWith("接手交棒："));
+  assert.doesNotMatch(sent.text, /task-bind|中控台/);
+  const log = path.join(w.root, "handoff", "scopes", scopeName(w.state), "handoff-failures.jsonl");
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).status), ["unclaimed"]);
 });
 
 test("回條的 session、pane 或 herdr 範圍對不上時不認領工作線", async (t) => {
@@ -363,4 +370,216 @@ test("總指揮的 shell cwd 漂到子資料夾時，接手分頁開在舊分頁
   const create = w.calls().find((call) => call[0] === "tab" && call[1] === "create");
   assert.equal(create[create.indexOf("--cwd") + 1], w.root);
   assert.equal(readTask(w.state).claims.find((claim) => claim.generation === 7)?.phase, "confirmed");
+});
+
+// 報工 v294→v295（2026-12-11）: the takeover prompt reached the successor as a paste (`\n\n<pasted_content …>…`), the
+// delivery check compared whole text, and the handoff failed while the successor was already working.
+test("接手指令以貼上內容送達時，送達檢查照樣認得並完成交棒", async (t) => {
+  const w = world(t);
+  process.env.FAKE_HERDR_PASTE_PROMPT = "1";
+  t.after(() => { delete process.env.FAKE_HERDR_PASTE_PROMPT; });
+  const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  assert.equal(readTask(w.state).claims.find((claim) => claim.role === "worker:a")?.phase, "confirmed");
+});
+
+test("deliveredInstruction 認得貼上包裝與接在後面打的字，不認別的指令", async () => {
+  const { deliveredInstruction } = await import("../skills/worktree-console/scripts/task-claims.mjs");
+  const instruction = "接手交棒：先完整讀 /x/handoff-v3.md ，照做。";
+  const user = (content) => ({ type: "user", message: { role: "user", content } });
+  assert.equal(deliveredInstruction([user(instruction)], instruction), true);
+  assert.equal(deliveredInstruction([user(`\n\n<pasted_content id="c63d">\n${instruction}\n</pasted_content id="c63d">\n`)], instruction), true);
+  assert.equal(deliveredInstruction([user([{ type: "text", text: `${instruction}\n\n順便看一下 CI` }])], instruction), true);
+  assert.equal(deliveredInstruction([user("接手交棒：先完整讀 /x/handoff-v2.md ，照做。")], instruction), false);
+  assert.equal(deliveredInstruction([{ ...user(instruction), isMeta: true }], instruction), false);
+});
+
+// The successor of the stale generation-6 claim is still in its pane w1:p25 and its transcript holds the takeover prompt
+// (pasted, naming a renamed note rather than the source session): the claim is confirmed on that evidence.
+function lateSuccessor(w) {
+  const instruction = "接手交棒：先完整讀 /notes/handoff-v294.md ，第一則回覆先引用進度。";
+  const saved = readTask(w.state);
+  const claim = saved.claims[0];
+  claim.handoffRequest.requestedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  claim.hostIds.promptHash = createHash("sha256").update(instruction).digest("hex");
+  fs.writeFileSync(path.join(w.state, "task-state.json"), JSON.stringify(saved));
+  const host = w.hostState();
+  host.panes.push({ pane_id: "w1:p25", tab_id: "w1:p25-tab", workspace_id: "w1", cwd: w.root, foreground_cwd: w.root, label: "接手中" });
+  host.agents.push({ pane_id: "w1:p25", agent: "claude", agent_status: "idle", agent_session: { kind: "id", value: "late-successor" } });
+  fs.writeFileSync(path.join(w.root, "host", "state.json"), JSON.stringify(host));
+  const transcript = path.join(w.root, "projects", "late", "late-successor.jsonl");
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, JSON.stringify({ type: "user", sessionId: "late-successor", timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+    message: { role: "user", content: `\n\n<pasted_content id="c63d">\n${instruction}\n</pasted_content id="c63d">\n` } }) + "\n");
+  return { claim, transcript };
+}
+
+test("送達沒確認的總指揮交棒，接手者 transcript 晚到：下一次交棒自動以 transcript 確認並照常交棒", async (t) => {
+  const w = world(t);
+  const { claim, transcript } = lateSuccessor(w);
+  const file = w.transcript(commander, { message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } });
+  const done = w.handOff(commander, file, w.root);
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  const claims = readTask(w.state).claims;
+  const old = claims.find((entry) => entry.id === claim.id);
+  assert.equal(old.phase, "confirmed");
+  assert.deepEqual(old.successor, { host: "herdr", id: "late-successor" });
+  assert.equal(old.reconciled.action, "confirm");
+  assert.equal(old.reconciled.evidence, transcript);
+  assert.equal(claims.find((entry) => entry.generation === 7)?.phase, "confirmed");
+  assert.equal(readTask(w.state).questions.length, 0);
+});
+
+test("接手時（takeover）也以晚到的 transcript 確認總指揮未確認交棒", async (t) => {
+  const { settleCommanderClaims } = await import("../skills/worktree-console/scripts/task-handoff.mjs");
+  const w = world(t);
+  const { claim } = lateSuccessor(w);
+  const env = w.env(commander);
+  const saved = { ...process.env };
+  Object.assign(process.env, env);
+  t.after(() => { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); });
+  const settled = settleCommanderClaims(w.state, { host: "herdr", id: commander.session }, commander.pane, w.hostState(), env);
+  assert.deepEqual(settled.map((entry) => [entry.claim.id, entry.action]), [[claim.id, "confirm"]]);
+  assert.deepEqual(readTask(w.state).claims[0].successor, { host: "herdr", id: "late-successor" });
+});
+
+// 報工 admin-density（2026-12-11, session 47ea819a）: a worker that ran task-bind, whose launch receipt was a doc relay
+// (worktree=-), was taken for the commander and refused on the commander chain's unconfirmed generation 61.
+function boundWorker(w, { docReceipt = true } = {}) {
+  fs.writeFileSync(path.join(w.registry, "worker-a.json"), JSON.stringify({ host: "herdr", handle: workers.a.pane, task: w.state,
+    scope: { socket_path: w.socket, session: "test" }, session_id: workers.a.session, at: Date.now() / 1000 }));
+  fs.mkdirSync(path.join(w.state, ".console"), { recursive: true });
+  fs.writeFileSync(path.join(w.state, ".console", "takeovers.json"), JSON.stringify([{ gen: 5, session: commander.session, pane: commander.pane, socket: w.socket, scope: "test", at: new Date(Date.now() - 3_600_000).toISOString() }]));
+  const receipt = path.join(w.root, "receipts", "spawned", "a.receipt");
+  if (docReceipt) fs.writeFileSync(receipt, fs.readFileSync(receipt, "utf8").replace("mode=branch gen=1", "mode=doc gen=-").replace(/worktree=\S+/, "worktree=-"));
+  else fs.rmSync(receipt);
+}
+
+test("綁了任務、回條是只寫文件的 worker：以回條認出工作線，不走總指揮鏈", async (t) => {
+  const w = world(t);
+  boundWorker(w);
+  const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  const claims = readTask(w.state).claims;
+  assert.deepEqual(claims.find((claim) => claim.role === "commander"), w.staleClaim);
+  assert.equal(claims.find((claim) => claim.role === "worker:a")?.phase, "confirmed");
+  const successorPane = claims.find((claim) => claim.role === "worker:a").hostIds.successorPane;
+  assert.doesNotMatch(w.sends().find((entry) => entry.pane === successorPane).text, /task-bind|中控台/);
+});
+
+test("只有綁定、不是最新一代接手紀錄的 session 不是總指揮；最新接手者與上一代交棒的目的分頁才是", async (t) => {
+  const { handoffRole } = await import("../skills/worktree-console/scripts/task-handoff.mjs");
+  const w = world(t);
+  boundWorker(w, { docReceipt: false });
+  const saved = Object.fromEntries(["COMMANDER_REGISTRY_DIR", "COMMANDER_RECEIPTS_DIR"].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { COMMANDER_REGISTRY_DIR: w.registry, COMMANDER_RECEIPTS_DIR: path.join(w.root, "receipts") });
+  t.after(() => Object.assign(process.env, saved));
+  const as = (self) => handoffRole(w.state, { host: "herdr", id: self.session }, { pane: self.pane, session: self.session, socket: w.socket, scope: "test" });
+  assert.equal(as(workers.a), null, "綁定但不是現任總指揮");
+  assert.equal(as(commander), "commander");
+  // A successor the last commander handoff launched has not run takeover yet; it still continues the commander chain.
+  const fresh = { pane: "w1:p25", session: "fresh-commander" };
+  fs.writeFileSync(path.join(w.registry, "fresh.json"), JSON.stringify({ host: "herdr", handle: fresh.pane, task: w.state,
+    scope: { socket_path: w.socket, session: "test" }, session_id: fresh.session, at: Date.now() / 1000 }));
+  assert.equal(as(fresh), "commander");
+  // Once someone took over after that handoff, the predecessor left in its pane is not the commander, nor is a reused pane.
+  const takeovers = path.join(w.state, ".console", "takeovers.json");
+  fs.writeFileSync(takeovers, JSON.stringify([...JSON.parse(fs.readFileSync(takeovers, "utf8")), { gen: 6, session: "manual", pane: "w1:manual", socket: w.socket, scope: "test", at: new Date(Date.now() + 1000).toISOString() }]));
+  assert.equal(as(fresh), null, "被更新的接手紀錄取代");
+  assert.equal(as(commander), null, "舊的最新一代也被取代");
+  fs.writeFileSync(takeovers, "{");
+  assert.equal(as(commander), null, "接手紀錄讀不懂就不算總指揮");
+  const { unclaimedSource } = await import("../skills/worktree-console/scripts/task-handoff.mjs");
+  assert.equal(unclaimedSource(w.state, { host: "herdr", id: commander.session }, { pane: commander.pane, session: commander.session, socket: w.socket, scope: "test" }), false, "綁定的 session 不退回無 claim 交棒");
+});
+
+test("只寫文件的回條之後同一條線有更新的回條換了人：舊 session 不再代表該線", async (t) => {
+  const { handoffRole } = await import("../skills/worktree-console/scripts/task-handoff.mjs");
+  const w = world(t);
+  boundWorker(w);
+  const saved = Object.fromEntries(["COMMANDER_REGISTRY_DIR", "COMMANDER_RECEIPTS_DIR"].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { COMMANDER_REGISTRY_DIR: w.registry, COMMANDER_RECEIPTS_DIR: path.join(w.root, "receipts") });
+  t.after(() => Object.assign(process.env, saved));
+  const as = (self) => handoffRole(w.state, { host: "herdr", id: self.session }, { pane: self.pane, session: self.session, socket: w.socket, scope: "test" });
+  assert.equal(as(workers.a), "worker:a");
+  const receipt = path.join(w.root, "receipts", "spawned", "a.receipt");
+  const next = path.join(w.root, "receipts", "spawned", "a-next.receipt");
+  fs.writeFileSync(next, fs.readFileSync(receipt, "utf8").replace(`handle=${workers.a.pane}`, "handle=w1:wa3").replace(`session=${workers.a.session}`, "session=worker-a3"));
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(next, later, later);
+  assert.equal(as(workers.a), null);
+  assert.equal(as({ pane: "w1:wa3", session: "worker-a3" }), "worker:a");
+});
+
+// A bound session could be a commander that has not run takeover yet: it is refused, never demoted to a plain worker.
+test("綁了任務、對不上工作線也不是現任總指揮：拒絕認領，不撞總指揮未決 claim，也不降級成一般交棒", async (t) => {
+  const w = world(t);
+  boundWorker(w, { docReceipt: false });
+  const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
+  const message = JSON.parse(done.stdout).systemMessage;
+  assert.match(message, /自動交棒失敗：卡在「認領交棒」（無法確認交棒來源是本任務現任總指揮/);
+  assert.doesNotMatch(message, /總指揮第 6 代/);
+  assert.deepEqual(readTask(w.state).claims, [w.staleClaim]);
+  assert.equal(tabCreates(w.calls()), 0);
+});
+
+// The delivery check of worker a's handoff missed its successor (claim unknown, no successor recorded): when that successor
+// hands off in turn, it confirms its own arrival from its transcript and continues the line instead of falling off it.
+test("送達沒確認的 worker 接手者自己交棒：先以自己的 transcript 確認上一代，再接該線下一代", async (t) => {
+  const w = world(t);
+  const source = { host: "herdr", id: workers.a.session };
+  const successor = { pane: "w1:wa2", session: "worker-a2" };
+  const instruction = "接手交棒：先完整讀 /notes/lines/a/handoff-v2.md ，照做。";
+  const prepared = prepareHandoff(w.state, { owner: source, role: "worker:a", sourceGeneration: 0, requestId: "handoff:a",
+    hostIds: { pane: workers.a.pane, session: source.id, socket: w.socket, scope: "test", promptHash: createHash("sha256").update(instruction).digest("hex"), actor: { selfHandle: commander.pane, sessionId: commander.session, socketPath: w.socket, socketSession: "test" } } });
+  recordHandoff(w.state, prepared.claim.id, source, { phase: "unknown", hostIds: { successorPane: successor.pane } });
+  const host = w.hostState();
+  host.panes = host.panes.filter((pane) => pane.pane_id !== workers.a.pane);
+  host.agents = host.agents.filter((agent) => agent.pane_id !== workers.a.pane);
+  host.panes.push({ pane_id: successor.pane, tab_id: "w1:wa2-tab", workspace_id: "w1", cwd: path.join(w.root, "wt-a"), foreground_cwd: path.join(w.root, "wt-a"), label: "worker a v2" });
+  host.agents.push({ pane_id: successor.pane, agent: "claude", agent_status: "idle", agent_session: { kind: "id", value: successor.session } });
+  fs.writeFileSync(path.join(w.root, "host", "state.json"), JSON.stringify(host));
+  const arrived = path.join(w.root, "projects", "wa2", `${successor.session}.jsonl`);
+  fs.mkdirSync(path.dirname(arrived), { recursive: true });
+  fs.writeFileSync(arrived, JSON.stringify({ type: "user", sessionId: successor.session, timestamp: new Date(Date.now() + 1000).toISOString(),
+    message: { role: "user", content: `\n\n<pasted_content id="c63d">\n${instruction}\n</pasted_content id="c63d">\n` } }) + "\n");
+  const keepalive = path.join(w.consoleHome, "scopes", scopeName(w.state), "keepalive.json");
+  const state = JSON.parse(fs.readFileSync(keepalive, "utf8"));
+  state[successor.pane] = { ...state[workers.a.pane], handle: successor.pane, sessionId: successor.session, handAt: Date.now() };
+  fs.writeFileSync(keepalive, JSON.stringify(state));
+  const file = w.transcript(successor, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(successor, file, path.join(w.root, "wt-a"));
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  const line = readTask(w.state).claims.filter((claim) => claim.role === "worker:a").sort((a, b) => a.generation - b.generation);
+  assert.deepEqual(line.map((claim) => [claim.generation, claim.phase]), [[0, "confirmed"], [1, "confirmed"]]);
+  assert.deepEqual(line[0].successor, { host: "herdr", id: successor.session });
+  assert.equal(line[0].reconciled.evidence, arrived);
+  assert.deepEqual(line[1].owner, { host: "herdr", id: successor.session });
+});
+
+test("同一個 session 的每次交棒失敗都追加一筆，不只留最後一筆", async (t) => {
+  const w = world(t);
+  ageStaleClaim(w);
+  const host = w.hostState();
+  host.panes.push({ pane_id: "w1:p25", tab_id: "w1:p25-tab", workspace_id: "w1", cwd: w.root, foreground_cwd: w.root, label: "接手中" });
+  fs.writeFileSync(path.join(w.root, "host", "state.json"), JSON.stringify(host));
+  const file = w.transcript(commander, { message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } });
+  w.handOff(commander, file, w.root);
+  // A second manual trigger in the same session: the first failure's record is kept, the second is appended.
+  fs.appendFileSync(file, JSON.stringify({ type: "user", uuid: `${commander.session}-trigger-2`, entrypoint: "cli", message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } }) + "\n");
+  w.handOff(commander, file, w.root);
+  const log = path.join(w.root, "handoff", "scopes", scopeName(w.state), "handoff-failures.jsonl");
+  const rows = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.session, commander.session);
+    assert.equal(row.status, "failed");
+    assert.equal(row.step, "認領交棒");
+    assert.match(row.detail, /交棒來源身分不符/);
+    assert.equal(row.oldHandle, commander.pane);
+    assert.ok(Number.isFinite(Date.parse(row.at)));
+  }
 });

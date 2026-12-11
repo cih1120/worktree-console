@@ -4,6 +4,7 @@ import { COMMANDER_SUCCESSOR_ARGS, CONSOLE_SCRIPT, TAKEOVER_HEAD, herdr, paneTra
 import { boundConsoleText, quote } from "../../../hooks/console-handoff-role.mjs";
 import { displayWidth, graphemes } from "./display-width.mjs";
 import { readTask } from "./task-store.mjs";
+import { promptText } from "./task-claims.mjs";
 import { normalize, scopePaths } from "./commander-scope.mjs";
 import { notesFoldersFor } from "./task-names.mjs";
 import { isConsole } from "./lib.mjs";
@@ -174,9 +175,8 @@ export async function commanderOpen({ dir, name, gen, notes, handoff, env = proc
     if (!entries.length) return fail("確認接手指令送達", `讀不到新 session 的 transcript，無法確認是否送達（分頁 ${pane} 留著，請直接看畫面）`);
     const different = entries.some((entry) => {
       if (entry.type !== "user" || entry.isMeta) return false;
-      const content = entry.message?.content;
-      const text = typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("");
-      return text.trim().startsWith(TAKEOVER_HEAD) && text.trim() !== instruction.trim();
+      const text = promptText(entry).trim();
+      return text.startsWith(TAKEOVER_HEAD) && text !== instruction.trim();
     });
     return fail("確認接手指令送達", different ? `新 session 收到的接手指令與送出內容不同（可能被截斷），請在分頁 ${pane} 核對` : "新 session 沒收到接手指令");
   }
