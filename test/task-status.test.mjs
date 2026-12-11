@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { STATE, NOW } from "./fixtures/task-status/state.mjs";
 import { lineView, statusView } from "../skills/worktree-console/scripts/task-status.mjs";
+import { statusCounts } from "../skills/worktree-console/scripts/question-card.mjs";
 import { makeTask, cli } from "./fixtures/task-cli.mjs";
 
 const golden = (name) => fs.readFileSync(fileURLToPath(new URL(`./fixtures/task-status/${name}`, import.meta.url)), "utf8").replace(/\n$/, "");
@@ -14,6 +15,18 @@ const receipts = [{ line: "panel-1127", handle: "w1:p7", session: "sess-worker-1
 
 test("狀況範本：段落順序固定、第二行一句總結、題目印整張卡、不印內部編號、obsidian 連結（golden）", () => {
   assert.equal(statusView(STATE, { notes: "/notes/任務", now: NOW }), golden("status.golden.md"));
+});
+
+test("焦點列的四個數與狀況第二行、在跑標題同數", () => {
+  const view = statusView(STATE, { notes: "/n", now: NOW });
+  const counts = statusCounts(STATE, { now: NOW });
+  const second = view.split("\n")[1];
+  assert.match(second, new RegExp(`回答 ${counts.answer} 題`));
+  assert.match(second, new RegExp(`驗收 ${counts.accept} 項（最久 ${counts.oldest}）`));
+  assert.match(second, new RegExp(`看一眼 ${counts.glance} 項`));
+  assert.ok(view.includes(`**在跑（${counts.running}）**`));
+  assert.ok(counts.answer && counts.accept && counts.glance && counts.running, JSON.stringify(counts));
+  assert.deepEqual(statusCounts({ items: [], questions: [], runs: [], reports: [] }, { now: NOW }), { answer: 0, accept: 0, oldest: "", glance: 0, running: 0 });
 });
 
 test("單線狀況：用線名、id 或外派名稱都找得到同一條線（golden）", () => {

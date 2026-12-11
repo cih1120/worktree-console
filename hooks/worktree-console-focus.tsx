@@ -55,7 +55,10 @@ type TaskBoard = {
   freshness?: { stale: boolean; observedAgoMs: number; boardAgoMs: number | null }
   notice?: string
   problems: string[]
+  // The four numbers at the top of 「狀況」; a canonical bound task only.
+  summary?: StatusCounts
 }
+type StatusCounts = { answer: number; accept: number; oldest: string; glance: number; running: number }
 
 type Commander = {
   pin: boolean
@@ -452,7 +455,7 @@ function commanderLine(c: Commander): string {
   return c.pingBlocked || (c.pingUntil ? `快取 ${c.pingUntil} 到期` : '快取到期時間不明')
 }
 
-const SAID: Record<string, string> = { status: '狀況', continue: '繼續', back: '回座' }
+const SAID: Record<string, string> = { status: '狀況', continue: '繼續', back: '回座', align: '整理文件', tidy: '清舊線' }
 
 let todoActionKeys: string[] = []
 async function commanderPress($: EngineInterface, args: string[]) {
@@ -751,6 +754,30 @@ async function showPending($: EngineInterface, rows: Attention[]) {
   const res = await $.command.run({ command: 'focus-show', args: tag }).catch(() => null)
   if (!res) $.ui.toast('印不出待決：需要另外安裝 focus-show')
   else if (res.text !== text) $.ui.toast('待決沒印出，按 9 重印')
+}
+
+// The bound task's band is one line of 「狀況」's counts (Hannah's pick, question 5322938f); a press prints 狀況 through focus-show.
+export function summaryText(counts: StatusCounts, oldest = true) {
+  const accept = `🟠 驗收 ${counts.accept}${oldest && counts.oldest ? `（最久 ${counts.oldest}）` : ' '}`
+  return `🔴 回答 ${counts.answer} · ${accept}· 🟡 看一眼 ${counts.glance} · ⚪ 在跑 ${counts.running}`
+}
+const STATUS_TAG = '狀況'
+async function showStatus($: EngineInterface) {
+  const dir = focus.taskBoard?.key
+  if (!focus.home || !dir) {
+    $.ui.toast('印不出狀況：找不到任務資料夾')
+    return
+  }
+  const res = await run($, ['task', 'status', '--dir', dir]).catch(() => null)
+  const text = res?.exitCode === 0 ? res.stdout.trimEnd() : ''
+  if (!text) {
+    $.ui.toast('印不出狀況：task status 沒有回應')
+    return
+  }
+  await $.fs.write(`${focus.home}/show/${encodeURIComponent(STATUS_TAG)}.md`, text)
+  const shown = await $.command.run({ command: 'focus-show', args: STATUS_TAG }).catch(() => null)
+  if (!shown) $.ui.toast('印不出狀況：需要另外安裝 focus-show')
+  else if (shown.text !== text) $.ui.toast('狀況沒印出，再點一次')
 }
 
 async function apply($: EngineInterface, next: Focus) {
@@ -1257,7 +1284,9 @@ export const register: Register = on => {
     const bodyRows = e.props.scroll.bodyRows
     const taskPanel = (tab === 'task' || tab === 'todo') && !!focus.taskBoard
     const denseRows = taskPanel ? 0 : dense && byKey(chosen) ? denseHeight : 0
-    const stripRows = !focus.commander ? 0 : cols >= 80 ? 1 : 2
+    // The task panel adds a row for 整理文件／清舊線; the six buttons beside the status leave it too little room even at 80.
+    const upkeepRows = focus.commander && taskPanel ? 1 : 0
+    const stripRows = !focus.commander ? 0 : (cols >= 80 ? 1 : 2) + upkeepRows
     const baseAvail = Math.max(0, bodyRows - CHROME - 1 - stripRows - denseRows)
     frame = dock && tab !== 'task' && tab !== 'todo' ? { cols, avail: baseAvail } : null
     if (chosen !== sel) (sel = chosen), (follow = true)
@@ -1312,6 +1341,7 @@ export const register: Register = on => {
       ...(!focus.commander.handoffBlocked && (!focus.commander.handoff || ['confirmed', 'failed'].includes(focus.commander.handoff.state)) ? ['commander:handoff'] : []),
       ...(!focus.commander.sayBlocked ? ['commander:say-status', 'commander:say-continue'] : []),
       ...(focus.commander.recommend ? ['commander:recommend'] : []),
+      ...(taskPanel && !focus.commander.sayBlocked ? ['commander:say-align', 'commander:say-tidy'] : []),
     ] : []
     ring = [...TABS.map(x => `tab:${x.id}`), ...rows.flatMap((r, i) => [
       ...(numberOf(tab, i) ? [`num:${r.key}`] : []), `name:${r.key}`,
@@ -1471,19 +1501,28 @@ export const register: Register = on => {
           $.ui.toast(raw.slice(2))
         }
       }
+      const upkeepWidth = rowWidth(['整理文件', '清舊線'])
+      const sayOff = commanderSending || !!c.sayBlocked
       return <Box key="commander-strip" flexDirection="column" height={stripRows} flexShrink={0}>
-        <Box key="commander-controls" flexDirection={cols >= 80 ? 'row' : 'column'} height={stripRows} flexShrink={0}>
+        <Box key="commander-controls" flexDirection={cols >= 80 ? 'row' : 'column'} height={stripRows - upkeepRows} flexShrink={0}>
           <Box key="commander-left" flexDirection="row" width={cols >= 80 ? cols - buttonsWidth : cols} height={1} flexShrink={0}>
             <Text color={BOARD_THEME.self}>{label + '  '}</Text>
             <Box key="commander-status" width={room} height={1} flexShrink={0}><Text color={color} wrap="truncate-end">{line}</Text></Box>
           </Box>
           <Box key="commander-buttons" width={buttonsWidth} height={1} flexDirection="row" columnGap={1} flexShrink={0}>
             {button('handoff', handoffLabel, commanderSending || !!c.handoffBlocked || (!!c.handoff && !['confirmed', 'failed'].includes(c.handoff.state)), ['commander-handoff'])}
-            {button('say-status', '狀況', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'status'])}
-            {button('say-continue', '繼續', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'continue'])}
+            {button('say-status', '狀況', sayOff, ['commander-say', '--text', 'status'])}
+            {button('say-continue', '繼續', sayOff, ['commander-say', '--text', 'continue'])}
             {c.recommend ? button('recommend', '照推薦', commanderSending, ['commander-recommend', '--id', c.recommend.id]) : <Box key="commander-slot:recommend" width={chipWidth('照推薦')} height={1} flexShrink={0} />}
           </Box>
         </Box>
+        {!!upkeepRows && <Box key="commander-upkeep-row" flexDirection="row" width={cols} height={1} flexShrink={0}>
+          {cols >= 80 && <Box key="commander-upkeep-gap" width={cols - buttonsWidth} height={1} flexShrink={0} />}
+          <Box key="commander-upkeep" width={upkeepWidth} height={1} flexDirection="row" columnGap={1} flexShrink={0}>
+            {button('say-align', '整理文件', sayOff, ['commander-say', '--text', 'align'])}
+            {button('say-tidy', '清舊線', sayOff, ['commander-say', '--text', 'tidy'])}
+          </Box>
+        </Box>}
       </Box>
     }
     // A motion family already says what it means (「◊⋄ 交替＝目前要回答」), so only plain glyphs take the state word.
@@ -2210,6 +2249,35 @@ export const register: Register = on => {
           {cur && <Button key="show" hotkey="9" label="顯示問題" plain onPress={() => void show($, cur.tag)} />}
         </Box>
       </Box>
+    }
+    const summary = focus.taskBoard?.summary
+    if (summary) {
+      const padded = e.props.maxRows >= 5
+      const bordered = e.props.maxRows >= 3
+      const inner = Math.max(1, cols - (padded ? 2 : 0) - (bordered ? 2 : 0) - 2)
+      const stale = staleHint()
+      const gutter = cols < 46 ? 0 : 1
+      const pane = '開面板 0'
+      const room = Math.max(1, inner - width(pane) - gutter * 2 - 1 - (stale ? width(stale) + 1 : 0))
+      const full = summaryText(summary)
+      const label = width(full) <= room ? full : cut(summaryText(summary, false), room)
+      return (
+        <Box key="band-base" flexDirection="column" backgroundColor={BOARD_THEME.S0} paddingX={padded ? 1 : 0} paddingY={padded ? 1 : 0} width={cols}>
+          <Box key="band-card" flexDirection="column" borderStyle={bordered ? 'round' : undefined} borderColor={summary.answer ? BOARD_THEME.waiting : BOARD_THEME.SEL} backgroundColor={BOARD_THEME.S1} paddingX={1}>
+            <Box key="summary-row" flexDirection="row" height={1}>
+              <Button key="band-summary" label={label} plain color={BOARD_THEME.text1} onPress={() => void showStatus($)} />
+              <Text>{' '.repeat(Math.max(1, inner - width(label) - width(pane) - gutter * 2 - (stale ? width(stale) + 1 : 0)))}</Text>
+              <Box key="action:pane" width={width(pane) + gutter * 2} height={1} flexShrink={0} paddingX={gutter}>
+                <Button key="pane" label={pane} plain color={BOARD_THEME.text2} onPress={() => void openPane($)} />
+              </Box>
+              {!!stale && <Text key="stale" color={BOARD_THEME.blocked} wrap="truncate-end">{` ${stale}`}</Text>}
+            </Box>
+            <Box key="action-hotkeys" height={0} overflow="hidden" flexShrink={0}>
+              <Button key="hotkey:pane" hotkey="0" label="" plain onPress={() => void openPane($)} />
+            </Box>
+          </Box>
+        </Box>
+      )
     }
     const rows = e.props.maxRows
     const baseRows = cur ? 3 : 2

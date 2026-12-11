@@ -2,7 +2,7 @@ import { fail, readTask } from "./task-store.mjs";
 import { readCommanderScope, taskIdentity } from "./commander-scope.mjs";
 import { expandCodes, nameTableFor } from "./task-names.mjs";
 import { handoffFolder } from "../../../hooks/handoff-rolling.mjs";
-import { age, pendingForHannah, withoutIds } from "./question-card.mjs";
+import { age, pendingForHannah, statusCounts, withoutIds } from "./question-card.mjs";
 import { briefView, handoffDoc } from "./task-handoff-doc.mjs";
 
 // The 「狀況」 view Hannah reads without scrolling back: one fixed template, printed by the tool, pasted as is, under a
@@ -139,9 +139,8 @@ export function statusView(state, { notes, now = Date.now(), names = new Map(), 
 
 /** 範本 A's second line: what she has to do, counted the way the 等你 section lists it. */
 function needsLine(state, c) {
-  const { answer, accept, glance } = pendingForHannah(state, { now: c.now, say: c.say });
-  const oldest = accept[0]?.items[0].review?.requestedAt;
-  const parts = [answer.length && `回答 ${answer.length} 題`, accept.length && `驗收 ${accept.length} 項${oldest ? `（最久 ${age(oldest, c.now)}）` : ""}`, glance.length && `看一眼 ${glance.length} 項`].filter(Boolean);
+  const { answer, accept, oldest, glance } = statusCounts(state, { now: c.now });
+  const parts = [answer && `回答 ${answer} 題`, accept && `驗收 ${accept} 項${oldest ? `（最久 ${oldest}）` : ""}`, glance && `看一眼 ${glance} 項`].filter(Boolean);
   return parts.length ? `現在最需要你：${parts.join("、")}` : "現在沒有等你的事。";
 }
 

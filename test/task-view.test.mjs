@@ -7,7 +7,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { taskBoardModel, taskBoardText, rekeyBuckets } from "../skills/worktree-console/scripts/task-view.mjs";
 import { herdrKey } from "../skills/worktree-console/scripts/commander-scope.mjs";
-import { rowProblems } from "../skills/worktree-console/scripts/question-card.mjs";
+import { rowProblems, statusCounts } from "../skills/worktree-console/scripts/question-card.mjs";
+import { STATE as STATUS_STATE, NOW as STATUS_NOW } from "./fixtures/task-status/state.mjs";
 
 const now = new Date(2026, 9, 7, 14, 6).getTime();
 const session = (line, kind, minutes = 8) => ({ handle: line, cwd: `/work/${line}`, branch: line, status: { kind }, agent: { stateStartedAt: now - minutes * 60000 } });
@@ -292,6 +293,11 @@ test("項目樹整棵放在最需要處理的成員所在分區，子項不離�
   const text = taskBoardText(model, 80).join("\n");
   assert.match(text, /◊ 等你 4\n ◊ M1 1\/3 項 .*\n ├─ ➞ 完成傳播 .*\n ├─ ◊ 實機檢查 .*\n ╰─ ✓ 整合檢查 /);
   assert.doesNotMatch(text, /[◆◇○▶★]/);
+});
+
+test("正本任務的看板帶焦點列摘要，數字取自狀況同一個計數", () => {
+  const folder = { ...canonical([{ id: "g", status: "doing", children: [{ id: "a", status: "doing" }] }]), state: STATUS_STATE };
+  assert.deepEqual(taskBoardModel({ folder, now: STATUS_NOW }).summary, statusCounts(STATUS_STATE, { now: STATUS_NOW }));
 });
 
 test("更深的子項累積上層接線，不從 ├─ 重新開始", () => {

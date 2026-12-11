@@ -210,3 +210,11 @@ export function pendingForHannah(source, { now = Date.now(), say: named0 = (text
     });
   return { answer, accept, glance };
 }
+
+/** The four numbers at the top of 「狀況」 (its second line and 在跑 heading), which the focus band shows as one line. */
+export function statusCounts(source, { now = Date.now() } = {}) {
+  const { answer, accept, glance } = pendingForHannah(source, { now });
+  const runs = records(source.runs).filter((run) => run.status === "running");
+  const doing = records(source.items).filter((item) => item.kind === "leaf" && item.status === "doing" && !runs.some((run) => run.itemId === item.id));
+  return { answer: answer.length, accept: accept.length, oldest: accept.length ? age(accept[0].items[0].review?.requestedAt, now) : "", glance: glance.length, running: runs.length + doing.length };
+}
