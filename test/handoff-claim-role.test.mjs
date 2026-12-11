@@ -255,16 +255,19 @@ test("不是現任總指揮的 session 不能自動作廢別人的 claim", async
   assert.equal(readTask(w.state).claims[0].phase, "unknown");
 });
 
-test("沒有綁定、回條或工作線交棒紀錄的委任 session 不得認領任何 claim", async (t) => {
+// 報工 admin-density／jl-attachments（2026-12-10/11）were refused here and kept running past their limit.
+test("沒有綁定、回條或工作線交棒紀錄的委任 session 不認領任何 claim，在同一個資料夾自己交棒", async (t) => {
   const w = world(t);
   // The worktree still belongs to the task (scope check passes), but the line's receipt names another session.
   const receipt = path.join(w.root, "receipts", "spawned", "a.receipt");
   fs.writeFileSync(receipt, fs.readFileSync(receipt, "utf8").replace(`session=${workers.a.session}`, "session=someone-else"));
   const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
   const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
-  assert.match(JSON.parse(done.stdout).systemMessage, /自動交棒失敗：卡在「認領交棒」（無法確認交棒來源/);
-  assert.equal(tabCreates(w.calls()), 0);
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  assert.equal(tabCreates(w.calls()), 1);
   assert.deepEqual(readTask(w.state).claims, [w.staleClaim]);
+  const create = w.calls().find((call) => call[0] === "tab" && call[1] === "create");
+  assert.equal(create[create.indexOf("--cwd") + 1], path.join(w.root, "wt-a"));
 });
 
 test("回條的 session、pane 或 herdr 範圍對不上時不認領工作線", async (t) => {
@@ -477,5 +480,22 @@ test("只有綁定、不是最新一代接手紀錄的 session 不是總指揮�
   fs.writeFileSync(path.join(w.registry, "fresh.json"), JSON.stringify({ host: "herdr", handle: fresh.pane, task: w.state,
     scope: { socket_path: w.socket, session: "test" }, session_id: fresh.session, at: Date.now() / 1000 }));
   assert.equal(as(fresh), "commander");
+});
+
+test("對不上工作線也不是總指揮的 worker：不認領 claim，在同一個資料夾自己交棒", async (t) => {
+  const w = world(t);
+  boundWorker(w, { docReceipt: false });
+  const file = w.transcript(workers.a, { message: { role: "user", content: CACHE_HANDOFF_TEXT } });
+  const done = w.handOff(workers.a, file, path.join(w.root, "wt-a"));
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  assert.deepEqual(readTask(w.state).claims, [w.staleClaim], "不認領任何 claim");
+  const create = w.calls().find((call) => call[0] === "tab" && call[1] === "create");
+  assert.equal(create[create.indexOf("--cwd") + 1], path.join(w.root, "wt-a"));
+  const sent = w.sends().find((entry) => entry.text.startsWith("接手交棒："));
+  assert.ok(sent, "接手指令已送出");
+  assert.doesNotMatch(sent.text, /task-bind|中控台/);
+  assert.equal(w.hostState().agents.find((agent) => agent.pane_id === sent.pane).argv.includes(COMMANDER_SUCCESSOR_ARGS[1]), false);
+  const bound = fs.readdirSync(w.registry).map((name) => JSON.parse(fs.readFileSync(path.join(w.registry, name), "utf8")).handle);
+  assert.equal(bound.includes(sent.pane), false, "接手者不綁定任務");
 });
 

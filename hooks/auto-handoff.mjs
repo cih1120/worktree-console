@@ -688,13 +688,18 @@ async function herdrHandoff(ctx) {
     const task = currentScope().task;
     const owner = { host: "herdr", id: session };
     const ids = { pane: oldHandle, session, socket: process.env.HERDR_SOCKET_PATH ?? "", scope: process.env.HERDR_SESSION ?? "" };
+    const tracked = !!task && fs.existsSync(path.join(task, "task-state.json"));
+    const chain = tracked ? handoffRole(task, owner, ids) : null;
     // Only the commander is followed by a commander: a line's worker, or a bound session that is neither (its line not
     // found, not the newest takeover), is followed by a plain worker, even when it was bound or registered by hand.
-    if (task && fs.existsSync(path.join(task, "task-state.json")) && handoffRole(task, owner, ids) !== "commander") role = { kind: "none", task: null };
+    if (tracked && chain !== "commander") role = { kind: "none", task: null };
     instruction = takeoverInstruction({ note, question, goal, role, cache });
-    taskHandoff = beginSourceHandoff(task, owner, `handoff:${session}`, {
+    // A worker with no line on record hands off to a successor in its own folder without a claim, as a session outside
+    // any task does, instead of being refused and left running past its limit (報工 admin-density, jl-attachments, 2026-12-10/11).
+    taskHandoff = tracked && !chain ? null : beginSourceHandoff(task, owner, `handoff:${session}`, {
       ...ids, promptHash: handoffPayloadHash(instruction), goalHash: goal ? handoffPayloadHash(goal) : null,
     }, currentScope().identity);
+    if (tracked && !chain) updateEvent(session, { unclaimed: "對不上工作線、也不是現任總指揮：不認領，同資料夾自己交棒" });
     ctx.taskHandoff = taskHandoff;
   } catch (error) { return fail("認領交棒", error.message); }
   if (taskHandoff && !taskHandoff.launch) {
