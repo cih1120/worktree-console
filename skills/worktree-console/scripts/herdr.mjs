@@ -462,6 +462,11 @@ export const herdrTerminals = {
       return null;
     }
   },
+  // herdr's own kind and status for whatever agent runs in the pane, Claude or not; null when no agent does.
+  rawAgent(handle) {
+    const a = (herdrSnapshot().agents ?? []).find((x) => x.pane_id === handle);
+    return a ? { agent: a.agent ?? null, status: a.agent_status ?? "unknown" } : null;
+  },
   waitReady(handle, ms = 60000) {
     return ok(runHerdr(["agent", "wait", handle, "--until", "idle", "--until", "done", "--timeout", String(ms)]));
   },

@@ -99,8 +99,8 @@ async function exitFlushed(code) {
 if (command === "hannah") await exitFlushed(presenceMain(rest));
 if (command === "notify") {
   let parsed;
-  try { parsed = parseArgs({ args: rest, strict: true, options: { dir: { type: "string" }, line: { type: "string" }, text: { type: "string" }, report: { type: "string" }, id: { type: "string" } } }); }
-  catch (error) { console.log(`用法：console.mjs notify --dir <任務資料夾> --line <工作線> --text <訊息> [--report <路徑>] [--id <訊息 id>]（${error.message}）`); process.exit(1); }
+  try { parsed = parseArgs({ args: rest, strict: true, options: { dir: { type: "string" }, line: { type: "string" }, text: { type: "string" }, report: { type: "string" }, id: { type: "string" }, urgent: { type: "boolean" } } }); }
+  catch (error) { console.log(`用法：console.mjs notify --dir <任務資料夾> --line <工作線> --text <訊息> [--report <路徑>] [--id <訊息 id>] [--urgent]（${error.message}）`); process.exit(1); }
   await exitFlushed((await import("./task-inbox.mjs")).notify(parsed.values));
 }
 if (command === "task-upgrade") process.exit((await import("./task-upgrade.mjs")).taskUpgradeMain(rest));
@@ -202,6 +202,7 @@ const { values, positionals } = parseArgs({
     tag: { type: "string" },
     round: { type: "string" },
     from: { type: "string" },
+    pane: { type: "string" },
     file: { type: "string" },
     since: { type: "string" },
     session: { type: "string" },
@@ -1596,6 +1597,12 @@ const commands = {
   send,
   "close-check": closeCheck,
   close,
+  "close-pane": async () => {
+    const { closePane } = await import("./close-pane.mjs");
+    const result = closePane(manager(), values.pane);
+    console.log(result.line);
+    process.exit(result.ok ? 0 : 1);
+  },
   "await-start": awaitStart,
   prompt: promptCommand,
   handoff,

@@ -28,7 +28,8 @@ import { loadFocus, modsActive } from "./focus.mjs";
 import { answeredStops, commitLog, distillReminder, logEvent, registerConsole, sessionFor } from "./log.mjs";
 import { gitScene } from "./git-scene.mjs";
 import { acquireWatcher, checkMutation, scopeStatePath, taskIdentity } from "./commander-scope.mjs";
-import { ackInbox, claimInbox, inboxHold, messageText, pendingInbox } from "./task-inbox.mjs";
+import { ackInbox, awayHold, claimInbox, inboxHold, messageText, pendingInbox } from "./task-inbox.mjs";
+import { readPresence, sinceLabel } from "./presence.mjs";
 import { cleanupTick } from "./task-clean-schedule.mjs";
 import { idleStopText, readSignatures, watchVerdict, writeSignatures } from "./watch-rearm.mjs";
 import { consoleHome } from "./lib.mjs";
@@ -125,8 +126,11 @@ for (;;) {
   }
   // Worker reports wait in the task inbox and reach the commander here, only while its own pane is idle.
   const inboxTask = scope.task ? taskIdentity(scope.task) : null;
-  const inbox = inboxTask && pendingInbox(inboxTask).length > 0 && !inboxHold(terminals(), data.self?.handle) ? claimInbox(inboxTask) : [];
+  const waiting = inboxTask ? pendingInbox(inboxTask) : [];
+  const away = waiting.length > 0 && readPresence().away;
+  const inbox = waiting.length > 0 && !awayHold(waiting, { away }) && !inboxHold(terminals(), data.self?.handle) ? claimInbox(inboxTask) : [];
   if (inbox.length > 0) {
+    if (away) console.log(`[離座彙整] ${inbox.length} 則，最早 ${sinceLabel(inbox[0].message.createdAt)}；一次處理完再掛回 watcher`);
     for (const { message } of inbox) console.log(`[收件匣] ${messageText(message)}`);
     console.log(`baseline: ${formatBaseline(current)}`);
     await new Promise((resolve) => process.stdout.write("", resolve));

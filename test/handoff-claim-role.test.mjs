@@ -350,3 +350,18 @@ test("現任總指揮就是那筆未確認交棒的接手者（原來源沒來�
   assert.equal(claims.find((claim) => claim.generation === 7).phase, "confirmed");
   assert.equal(readTask(w.state).questions.length, 0);
 });
+
+// 報工 v138（c81bbbaf, 2026-12-08）: a `cd lines/v129-plan` moved the session's cwd, the Stop hook opened the successor
+// there, and the scope check refused the move away from the pane's own folder.
+test("總指揮的 shell cwd 漂到子資料夾時，接手分頁開在舊分頁的資料夾，交棒照常完成", async (t) => {
+  const w = world(t);
+  ageStaleClaim(w);
+  const drifted = path.join(w.root, "lines", "v129-plan");
+  fs.mkdirSync(drifted, { recursive: true });
+  const file = w.transcript(commander, { message: { role: "user", content: "<command-name>/worktree-console:handoff</command-name>" } });
+  const done = w.handOff(commander, file, drifted);
+  assert.doesNotMatch(done.stdout, /自動交棒失敗/, done.stdout);
+  const create = w.calls().find((call) => call[0] === "tab" && call[1] === "create");
+  assert.equal(create[create.indexOf("--cwd") + 1], w.root);
+  assert.equal(readTask(w.state).claims.find((claim) => claim.generation === 7)?.phase, "confirmed");
+});

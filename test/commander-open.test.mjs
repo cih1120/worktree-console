@@ -70,7 +70,7 @@ test("opens a named tab, binds the task and sends the takeover instruction", (t)
   const [prompt] = f.sends().filter((s) => s.via === "prompt");
   assert.equal(prompt.pane, pane.pane_id);
   assert.ok(prompt.text.startsWith(`${TAKEOVER_HEAD}你是這個任務的總指揮：載入 commander skill，照它的 Takeover 接手：`.replace("你是這個任務", `你是 ${name}。你是這個任務`)));
-  assert.ok(prompt.text.includes(`task-bind ${f.task}`) && prompt.text.includes("task digest") && !prompt.text.includes("--section"));
+  assert.ok(prompt.text.includes(`task-bind ${f.task}`) && prompt.text.includes(`takeover --dir ${f.task}`) && !prompt.text.includes("task digest"));
   assert.ok(prompt.registryHandles.includes(pane.pane_id), "the pane is bound before it reads the instruction");
 });
 

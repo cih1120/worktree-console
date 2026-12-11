@@ -13,7 +13,7 @@ import { holdFile, readTask, withTaskLock } from "./task-store.mjs";
 import { staleItems, staleSummary } from "./task-staleness.mjs";
 import { pendingClaim, unsettledClaims } from "./task-claims.mjs";
 import { claimQuestion, isSuccessorHere, settleCommanderClaims, settling } from "./task-handoff.mjs";
-import { adoptConsole, consoleHome } from "./lib.mjs";
+import { adoptConsole, consoleHome, promptFile } from "./lib.mjs";
 import { loadFocus, modsActive, modsActiveIn, pollSeen } from "./focus.mjs";
 import { transcriptOf } from "./cache-idle.mjs";
 import { readPresence } from "./presence.mjs";
@@ -127,6 +127,8 @@ function sessionTitle(session, env) {
   return entries.findLast((e) => e?.type === "custom-title" && (!e.sessionId || e.sessionId === session))?.customTitle ?? null;
 }
 
+export const renameRequestFile = (session) => path.join(consoleHome(), "renames", `${session}.json`);
+
 const HOME_LINE = /^home:[ \t]*([^｜\r\n]+?)[ \t]*(?:｜|$)/;
 const within = (dir, root) => dir === root || dir.startsWith(root + path.sep);
 /**
@@ -178,6 +180,18 @@ async function panelRow(env, pane, session, verified) {
   if (!pollSeen(pane)) return `${HANNAH}/reload-plugins（這個分頁 90 秒內沒有面板輪詢，這個 session 沒有載入魔改版 mod）${modsActive(focus) ? "（目前在輪詢的是同任務的別的分頁）" : ""}`;
   if (receipt) return "ok（已登記為中控台；這個分頁的 mod 有在輪詢，下一次輪詢、最多 60 秒內畫出面板）";
   return `要你做：${verified ? "載入 worktree-console skill 讓面板開始輪詢（本 session 不是最新一代的接手紀錄，無法自動登記）" : "先讓身分核對通過（console.mjs identity --sync）"}，幾秒後重跑 takeover 確認`;
+}
+
+/**
+ * The commander card: `references/commander.md` with this install's paths and the task filled in, plus the custom prompt's
+ * 〈中控台〉 rules when there are any. It stands in for commander.md, `console.mjs prompt` and the start-up steps it names.
+ */
+export function commanderCard(task) {
+  const base = path.dirname(scripts);
+  const card = fs.readFileSync(path.join(base, "references", "commander.md"), "utf8").replaceAll("<base>", base).replaceAll("<任務>", quote(task)).trim();
+  const { file, custom } = promptFile();
+  const rules = custom ? /^## 中控台\s*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(fs.readFileSync(file, "utf8"))?.[1].trim() : "";
+  return rules ? `${card}\n\n自訂中控台規則（prompt.md〈中控台〉）：\n${rules}` : card;
 }
 
 export async function takeover({ dir, notes, name, launch = false, locate: locating = false }, env = process.env) {
@@ -271,11 +285,22 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
       } catch {}
       return `要你做：在背景執行 node ${quote(path.join(scripts, "watch.mjs"))} --takeover`;
     });
+    let panel = null;
     if (!launch) {
-      const panel = await panelRow(env, pane, session, verified);
+      panel = await panelRow(env, pane, session, verified);
       step("面板", () => panel);
     }
-    if (tabName) step("Claude session 名稱", () => launch || sessionTitle(session, env) === tabName ? "ok" : `${HANNAH}/rename ${tabName}`);
+    if (tabName) step("Claude session 名稱", () => {
+      if (launch || sessionTitle(session, env) === tabName) return "ok";
+      // A script cannot rename its own Claude session; this pane's mod runs /rename for it when the turn ends.
+      if (session && panel?.startsWith("ok")) {
+        const file = renameRequestFile(session);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        atomic(file, JSON.stringify({ title: tabName, at: new Date().toISOString() }) + "\n");
+        return `ok（這輪結束時面板 mod 自動改名為 ${tabName}；沒改成就打 /rename ${tabName}）`;
+      }
+      return `${HANNAH}/rename ${tabName}`;
+    });
     step("前任", () => {
       if (!gen) return "略過（代數未確認）";
       const fresh = snapshot();
@@ -319,6 +344,7 @@ export async function takeover({ dir, notes, name, launch = false, locate: locat
     });
   }
   if (forHannah.length) console.log(["請 Hannah 做（只有她能打，不算進 status）：", ...forHannah].join("\n"));
+  if (task && !launch) console.log(`\n${commanderCard(task)}\n`);
   // 範本 D: the first message to Hannah after a takeover starts with these lines as printed, then the 「狀況」 view, which waits
   // for her 「回座」 while she is away.
   const away = readPresence(env).away;

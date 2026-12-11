@@ -11,6 +11,7 @@
 **等你（1）**
 
 *要你驗收（1）*
+在對話說「驗收 <編號或名稱>」（可一次多個），總指揮替你記；面板不用按。
 
 1. panel-1127：開下一任按鈕｜結果：按鈕在 80 欄顯示，窄版收起｜看：[panel-1127/report.md](obsidian://open?path=%2Fnotes%2F%E4%BB%BB%E5%8B%99%2Flines%2Fpanel-1127%2Freport.md)｜下一步：等 Hannah 在面板按一次看新分頁｜等了 26 小時
 

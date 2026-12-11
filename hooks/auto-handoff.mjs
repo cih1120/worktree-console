@@ -715,7 +715,10 @@ async function herdrHandoff(ctx) {
     ctx.started = true;
     return tellUser(`交棒結果未確認；請核對原交棒請求，未另開分頁。${ctx.flag ? `\n${flagKeptNotice(ctx.flag)}` : ""}`);
   }
-  const tab = herdr(["tab", "create", ...(ws ? ["--workspace", ws] : []), "--cwd", cwd, ...(taskHandoff ? ["--label", taskHandoff.claim.hostIds.launchLabel] : []), "--no-focus"]);
+  // The successor starts in the old pane's folder, which the scope check compares it with: a `cd` in Bash moves the hook's
+  // cwd (報工 v138 had drifted into lines/v129-plan), not the folder the session was launched in.
+  const origin = herdr(["api", "snapshot"]).result?.snapshot?.panes?.find((p) => p.pane_id === oldHandle);
+  const tab = herdr(["tab", "create", ...(ws ? ["--workspace", ws] : []), "--cwd", origin?.foreground_cwd || origin?.cwd || cwd, ...(taskHandoff ? ["--label", taskHandoff.claim.hostIds.launchLabel] : []), "--no-focus"]);
   const pane = tab.ok ? tab.result?.root_pane?.pane_id : null;
   if (!pane) return fail("開新分頁", tab.error?.code);
   ctx.newHandle = pane;

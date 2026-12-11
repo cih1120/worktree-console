@@ -396,6 +396,8 @@ test("takeoverInstruction：bound 寫出 task-bind 絕對指令與任務路徑�
   assert.ok(text.includes(`node ${SCRIPT} task-bind '${TASK}'`), "絕對路徑的 task-bind 指令（任務路徑含空白所以加引號）");
   assert.ok(text.indexOf("task-bind") < text.indexOf("載入 worktree-console:worktree-console skill"));
   assert.match(text, /失敗或不同就停下回報，不要啟動中控台/);
+  assert.ok(text.includes(`node ${SCRIPT} takeover --dir '${TASK}'`), "Herdr 分頁跑 takeover，照接手卡取代啟動步驟");
+  assert.match(text, /照它的收據與接手卡做，取代〈硬需求與啟動〉其他步驟/);
   assert.match(text, /第 6 步掛 watcher 時直接加 --takeover/);
   assert.doesNotMatch(text, /引用完照交棒說明的下一步接著做/, "中控台接手後不再要求照下一步做事");
   assert.match(text, /第 5 步的看板與封存清單只自己讀、不要貼/, "接手的總指揮不貼整張看板");
