@@ -14,8 +14,15 @@ import { handoffFolder, latestHandoff } from "../../../hooks/handoff-rolling.mjs
 const HOUR_MS = 60 * 60 * 1000;
 const HANDOFF_TIMEOUT_MS = 15 * 60 * 1000;
 // The only texts the panel may send; anything else is refused before delivery. 回座 is sent by her panel 回座 press, so the
-// commander answers it as if she had typed it.
-const SAY_TEXTS = Object.freeze({ status: "狀況", continue: "繼續", back: "回座" });
+// commander answers it as if she had typed it. align and tidy are her 整理文件／清舊線 presses, worded to hit the commander
+// skill's alignment-scout and cleanup triggers.
+const SAY_TEXTS = Object.freeze({
+  status: "狀況",
+  continue: "繼續",
+  back: "回座",
+  align: "派偵察兵對齊總指揮文件與面板",
+  tidy: "關掉舊線、關閒置 worker、刪掉過時的截圖文件腳本",
+});
 const CONSOLE_SCRIPT = fileURLToPath(new URL("./console.mjs", import.meta.url));
 const clock = (at) => new Date(at).toTimeString().slice(0, 5);
 const read = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code === "ENOENT") return {}; throw e; } };
@@ -299,7 +306,7 @@ export async function commanderAction(manager, kind = "status", { pin, say, ques
       save(file, state);
       return { ok: true, ...view(ctx, state, now, kept) };
     }
-    if (kind === "say" && !Object.hasOwn(SAY_TEXTS, say ?? "")) return fail("用法：console.mjs commander-say --text status|continue|back");
+    if (kind === "say" && !Object.hasOwn(SAY_TEXTS, say ?? "")) return fail("用法：console.mjs commander-say --text status|continue|back|align|tidy");
     if (kind !== "ping" && kind !== "handoff" && kind !== "say") return fail("未知總指揮操作");
     const blockedBy = (view) => kind === "ping" ? view.pingBlocked : kind === "say" ? view.sayBlocked : view.handoffBlocked;
     if (blockedBy(current)) return fail(blockedBy(current));

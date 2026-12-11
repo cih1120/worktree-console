@@ -228,7 +228,7 @@ const withQuestion = (t, args = ["--option", "現在部署", "--option", "先不
   return { task, id: task.state().questions[0].id, f: fixture(t, { taskDir: task.root }) };
 };
 
-test("狀況、繼續與回座只送白名單文字，沿用投遞並在送前重查身分", async (t) => {
+test("狀況、繼續、回座、整理文件與清舊線只送白名單文字，沿用投遞並在送前重查身分", async (t) => {
   const f = fixture(t);
   assert.equal((await f.run("say", { say: "status" })).ok, true);
   assert.deepEqual(f.sends.map((send) => send.text), ["狀況"]);
@@ -238,13 +238,18 @@ test("狀況、繼續與回座只送白名單文字，沿用投遞並在送前�
   f.agent.stateStartedAt += 1000;
   assert.equal((await f.run("say", { say: "back" })).ok, true, "the panel's 回座 press says 回座 to the commander");
   assert.deepEqual(f.sends.map((send) => send.text), ["狀況", "繼續", "回座"]);
-  for (const say of ["隨便寫", "", undefined, "狀況", "回座"]) assert.match((await f.run("say", { say })).reason, /用法/);
-  assert.equal(f.sends.length, 3);
+  f.agent.stateStartedAt += 1000;
+  assert.equal((await f.run("say", { say: "align" })).ok, true, "整理文件 says the alignment scout trigger");
+  f.agent.stateStartedAt += 1000;
+  assert.equal((await f.run("say", { say: "tidy" })).ok, true, "清舊線 says the cleanup trigger");
+  assert.deepEqual(f.sends.slice(3).map((send) => send.text), ["派偵察兵對齊總指揮文件與面板", "關掉舊線、關閒置 worker、刪掉過時的截圖文件腳本"]);
+  for (const say of ["隨便寫", "", undefined, "狀況", "回座", "派偵察兵對齊總指揮文件與面板"]) assert.match((await f.run("say", { say })).reason, /用法/);
+  assert.equal(f.sends.length, 5);
   const snapshot = f.manager.snapshot;
   f.agent.stateStartedAt += 1000;
   f.manager.snapshot = () => { const result = snapshot(); if (f.snapshots() >= 2) f.terminal.sessionId = "changed"; return result; };
   assert.match((await f.run("say", { say: "status" })).reason, /身分已變更/);
-  assert.equal(f.sends.length, 3);
+  assert.equal(f.sends.length, 5);
 });
 
 test("狀況與繼續遵守總指揮規則：worker、忙碌、上游保溫與交棒都拒絕", async (t) => {

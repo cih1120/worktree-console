@@ -837,7 +837,7 @@ test('總指揮列的按鈕沒有 Pin／Ping，圖例也沒有它們的說明', 
   await start($, on, w)
   await openPane($)
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
-  expect((await ui.findAll({ type: 'Button' })).filter(node => node.key.startsWith('commander:')).map(node => node.key)).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue'])
+  expect((await ui.findAll({ type: 'Button' })).filter(node => node.key.startsWith('commander:')).map(node => node.key)).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue', 'commander:say-align', 'commander:say-tidy'])
   expect((await ui.find({ key: 'commander:handoff' }))?.props.label).toBe('寫交接文件')
   await hotkey(ui, 'l')
   const screen = (await texts(ui)).join('\n')
@@ -856,7 +856,7 @@ test('總指揮列有狀況與繼續，照推薦只在有建議時出現，三�
   await openPane($)
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
   const keys = async () => (await ui.findAll({ type: 'Button' })).filter(node => node.key.startsWith('commander:')).map(node => node.key)
-  expect(await keys()).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue'])
+  expect(await keys()).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue', 'commander:say-align', 'commander:say-tidy'])
   expect((await ui.find({ key: 'commander:say-status' }))!.props.label).toBe('狀況')
   expect((await ui.find({ key: 'commander:say-continue' }))!.props.label).toBe('繼續')
   await ui.press({ key: 'commander:say-status' })
@@ -865,7 +865,7 @@ test('總指揮列有狀況與繼續，照推薦只在有建議時出現，三�
   expect(w.calls.some(args => args[0] === 'commander-recommend')).toBe(false)
   w.focus.commander = commander({ recommend: { id: 'q-deploy', answer: '現在部署' } })
   await clock.advance(POLL_MS)
-  expect(await keys()).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue', 'commander:recommend'])
+  expect(await keys()).toEqual(['commander:handoff', 'commander:say-status', 'commander:say-continue', 'commander:recommend', 'commander:say-align', 'commander:say-tidy'])
   expect((await ui.find({ key: 'commander:recommend' }))!.props.label).toBe('照推薦')
   await ui.press({ key: 'commander:recommend' })
   expect(w.calls.filter(args => args[0] === 'commander-recommend')).toEqual([['commander-recommend', '--id', 'q-deploy']])
@@ -965,6 +965,38 @@ test('總指揮四顆按鈕在 36、46、80 欄不超寬，照推薦出現時其
     for (const node of await ui.findAll({ type: 'Text' })) expect(cardWidth(node.text)).toBeLessThanOrEqual(cols)
     await ui.unmount()
   }
+})
+
+test('任務面板的總指揮列下面多一列「整理文件」「清舊線」，按下對總指揮說那句話，總指揮還在這輪時不能按', async ($, on) => {
+  const w = world(focusOf('perm', [], { taskBoard: taskBoard(), commander: commander() }))
+  const clock = await start($, on, w)
+  await openPane($)
+  for (const cols of [36, 46, 80, 120]) {
+    const ui = await $.ui.mount({ ...pane(cols), surface: 'terminal' })
+    w.focus.commander = commander()
+    await clock.advance(POLL_MS)
+    expect((await ui.find({ key: 'commander:say-align' }))!.props.label).toBe('整理文件')
+    expect((await ui.find({ key: 'commander:say-tidy' }))!.props.label).toBe('清舊線')
+    const upkeep = (await ui.find({ key: 'commander-upkeep' }))!
+    expect(upkeep.text.replace(/[▐▌ ]/g, '')).toBe('整理文件清舊線')
+    expect(cardWidth(upkeep.text)).toBeLessThanOrEqual(cols)
+    expect((await ui.find({ key: 'commander-strip' }))!.props.height).toBe(cols >= 80 ? 2 : 3)
+    expect((await ui.find({ key: 'commander-buttons' }))!.text).not.toContain('整理文件')
+    for (const node of await ui.findAll({ type: 'Text' })) expect(cardWidth(node.text)).toBeLessThanOrEqual(cols)
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
+  await ui.press({ key: 'commander:say-align' })
+  expect((await ui.find({ key: 'commander-status' }))!.text).toContain('已送出「整理文件」')
+  await ui.press({ key: 'commander:say-tidy' })
+  expect((await ui.find({ key: 'commander-status' }))!.text).toContain('已送出「清舊線」')
+  expect(w.calls.filter(args => args[0] === 'commander-say')).toEqual([['commander-say', '--text', 'align'], ['commander-say', '--text', 'tidy']])
+  w.focus.commander = commander({ sayBlocked: '這輪結束後可操作' })
+  await clock.advance(POLL_MS)
+  expect(await ui.find({ key: 'commander:say-align' })).toBeUndefined()
+  expect(await ui.find({ key: 'commander:say-tidy' })).toBeUndefined()
+  expect((await ui.find({ key: 'commander-upkeep' }))!.text.replace(/[▐▌ ]/g, '')).toBe('整理文件清舊線')
+  await ui.unmount()
 })
 
 test('worker 有任務看板也沒有總指揮按鈕', async ($, on) => {
@@ -2908,8 +2940,8 @@ test('固定列 46 欄：兩行本視窗與按鈕、兩行鍵位；沒有 worker
   const { ui } = await demoUi($, on, 46, 40)
   expect(await rowText(ui, 'task-keys-1')).toBe('d 密集 · l 圖例')
   expect(await rowText(ui, 'task-keys-2')).toBe('t 工作線 · g 待辦')
-  expect((await ui.find({ key: 'commander-strip' }))!.props.height).toBe(2)
-  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(40 - 5 - (1 + 2 + 2))
+  expect((await ui.find({ key: 'commander-strip' }))!.props.height).toBe(3)
+  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(40 - 5 - (1 + 3 + 2))
   const all = (await texts(ui)).join('\n')
   expect(all).not.toContain('本任務：總指揮')
   expect((await texts(ui)).filter(value => value === '▌')).toHaveLength(4)
@@ -2918,10 +2950,10 @@ test('固定列 46 欄：兩行本視窗與按鈕、兩行鍵位；沒有 worker
   await ui.unmount()
 })
 
-test('固定列 80 欄：本視窗與寫交接文件按鈕同一列', async ($, on) => {
+test('固定列 80 欄：本視窗與寫交接文件按鈕同一列，整理文件與清舊線在下一列', async ($, on) => {
   const { ui } = await demoUi($, on, 80, 40)
-  expect((await ui.find({ key: 'commander-strip' }))!.props.height).toBe(1)
-  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(40 - 5 - (1 + 1 + 2))
+  expect((await ui.find({ key: 'commander-strip' }))!.props.height).toBe(2)
+  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(40 - 5 - (1 + 2 + 2))
   await ui.unmount()
 })
 
@@ -2932,18 +2964,18 @@ test('視窗太窄：整個面板換成一行警示', async ($, on) => {
   await ui.unmount()
 })
 
-// Fixed rows (header, blank, tabs, rule, blank, ↓ row, strip, two key rows) plus a two-row card: 12 at 46 columns (two strip rows), 11 at 80.
+// Fixed rows (header, blank, tabs, rule, blank, ↓ row, strip, two key rows) plus a two-row card: 13 at 46 columns (three strip rows), 12 at 80 (two).
 test('視窗高度：半高的 Herdr 分割（約 17 列）照常畫出完整版面並開窗', async ($, on) => {
   const { ui } = await demoUi($, on, 46, 17)
   expect(await ui.find({ key: 'short-notice' })).toBeUndefined()
   expect(await rowText(ui, 'task-header')).toContain('更新')
-  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(17 - 5 - (1 + 2 + 2))
+  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(17 - 5 - (1 + 3 + 2))
   expect(await rowText(ui, 'task-more')).toMatch(/↓ \d+$/)
   expect(await ui.find({ key: 'commander:handoff' })).toBeDefined()
   await ui.unmount()
 })
 
-for (const [cols, min] of [[46, 12], [80, 11]] as const) {
+for (const [cols, min] of [[46, 13], [80, 12]] as const) {
   test(`視窗高度：${cols} 欄剛好放得下固定列加一張卡的最小高度（${min} 列）照常畫`, async ($, on) => {
     const { ui } = await demoUi($, on, cols, min)
     expect(await ui.find({ key: 'short-notice' })).toBeUndefined()
@@ -2953,7 +2985,7 @@ for (const [cols, min] of [[46, 12], [80, 11]] as const) {
 }
 
 test('視窗太矮：低於最小高度時保留分頁列與本視窗按鈕，分頁仍可切換', async ($, on) => {
-  const { ui } = await demoUi($, on, 46, 11)
+  const { ui } = await demoUi($, on, 46, 12)
   expect(await rowText(ui, 'short-notice')).toBe('視窗太矮：再多 1 列才顯示清單')
   expect(await rowText(ui, 'tabs')).toBe(' │ ⋄ 工作線 ⋄ │     待辦 4')
   expect(await ui.find({ key: 'commander:handoff' })).toBeDefined()
@@ -2968,7 +3000,7 @@ test('捲動提示：窗外有內容時 ↓ N 落在下方留白行，不增加�
   const { ui } = await demoUi($, on, 46, 24, {}, { buckets: liveBuckets({ runs: manyRuns(6) }) })
   expect(await rowText(ui, 'task-more')).toMatch(/↓ \d+$/)
   expect(await rowText(ui, 'tab-rule')).not.toMatch(/↑/)
-  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(24 - 5 - (1 + 2 + 2))
+  expect((await ui.find({ key: 'task-window' }))!.props.height).toBe(24 - 5 - (1 + 3 + 2))
   await ui.unmount()
 })
 
@@ -4423,8 +4455,8 @@ for (const [legendOpen, notice] of [[false, undefined], [true, '視窗太矮：�
   })
 }
 
-test('視窗太矮：綁定任務 11 列×54 欄只畫提示，↓ 不改選取也不改 ring', async ($, on) => {
-  const { ui, w } = await demoUi($, on, 54, 11)
+test('視窗太矮：綁定任務 12 列×54 欄只畫提示，↓ 不改選取也不改 ring', async ($, on) => {
+  const { ui, w } = await demoUi($, on, 54, 12)
   expect(await rowText(ui, 'short-notice')).toBe('視窗太矮：再多 1 列才顯示清單')
   expect(await ui.find({ key: 'task-window' })).toBeUndefined()
   const buttons = async () => (await ui.findAll({ type: 'Button' })).map(node => node.key!)
@@ -4436,8 +4468,8 @@ test('視窗太矮：綁定任務 11 列×54 欄只畫提示，↓ 不改選取�
   await ui.unmount()
 })
 
-test('視窗太矮：綁定任務 10 列×80 欄也是再多 1 列', async ($, on) => {
-  const { ui } = await demoUi($, on, 80, 10)
+test('視窗太矮：綁定任務 11 列×80 欄也是再多 1 列', async ($, on) => {
+  const { ui } = await demoUi($, on, 80, 11)
   expect(await rowText(ui, 'short-notice')).toBe('視窗太矮：再多 1 列才顯示清單')
   await ui.unmount()
 })

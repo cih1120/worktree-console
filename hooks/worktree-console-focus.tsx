@@ -455,7 +455,7 @@ function commanderLine(c: Commander): string {
   return c.pingBlocked || (c.pingUntil ? `快取 ${c.pingUntil} 到期` : '快取到期時間不明')
 }
 
-const SAID: Record<string, string> = { status: '狀況', continue: '繼續', back: '回座' }
+const SAID: Record<string, string> = { status: '狀況', continue: '繼續', back: '回座', align: '整理文件', tidy: '清舊線' }
 
 let todoActionKeys: string[] = []
 async function commanderPress($: EngineInterface, args: string[]) {
@@ -1284,7 +1284,9 @@ export const register: Register = on => {
     const bodyRows = e.props.scroll.bodyRows
     const taskPanel = (tab === 'task' || tab === 'todo') && !!focus.taskBoard
     const denseRows = taskPanel ? 0 : dense && byKey(chosen) ? denseHeight : 0
-    const stripRows = !focus.commander ? 0 : cols >= 80 ? 1 : 2
+    // The task panel adds a row for 整理文件／清舊線; the six buttons beside the status leave it too little room even at 80.
+    const upkeepRows = focus.commander && taskPanel ? 1 : 0
+    const stripRows = !focus.commander ? 0 : (cols >= 80 ? 1 : 2) + upkeepRows
     const baseAvail = Math.max(0, bodyRows - CHROME - 1 - stripRows - denseRows)
     frame = dock && tab !== 'task' && tab !== 'todo' ? { cols, avail: baseAvail } : null
     if (chosen !== sel) (sel = chosen), (follow = true)
@@ -1339,6 +1341,7 @@ export const register: Register = on => {
       ...(!focus.commander.handoffBlocked && (!focus.commander.handoff || ['confirmed', 'failed'].includes(focus.commander.handoff.state)) ? ['commander:handoff'] : []),
       ...(!focus.commander.sayBlocked ? ['commander:say-status', 'commander:say-continue'] : []),
       ...(focus.commander.recommend ? ['commander:recommend'] : []),
+      ...(taskPanel && !focus.commander.sayBlocked ? ['commander:say-align', 'commander:say-tidy'] : []),
     ] : []
     ring = [...TABS.map(x => `tab:${x.id}`), ...rows.flatMap((r, i) => [
       ...(numberOf(tab, i) ? [`num:${r.key}`] : []), `name:${r.key}`,
@@ -1498,19 +1501,28 @@ export const register: Register = on => {
           $.ui.toast(raw.slice(2))
         }
       }
+      const upkeepWidth = rowWidth(['整理文件', '清舊線'])
+      const sayOff = commanderSending || !!c.sayBlocked
       return <Box key="commander-strip" flexDirection="column" height={stripRows} flexShrink={0}>
-        <Box key="commander-controls" flexDirection={cols >= 80 ? 'row' : 'column'} height={stripRows} flexShrink={0}>
+        <Box key="commander-controls" flexDirection={cols >= 80 ? 'row' : 'column'} height={stripRows - upkeepRows} flexShrink={0}>
           <Box key="commander-left" flexDirection="row" width={cols >= 80 ? cols - buttonsWidth : cols} height={1} flexShrink={0}>
             <Text color={BOARD_THEME.self}>{label + '  '}</Text>
             <Box key="commander-status" width={room} height={1} flexShrink={0}><Text color={color} wrap="truncate-end">{line}</Text></Box>
           </Box>
           <Box key="commander-buttons" width={buttonsWidth} height={1} flexDirection="row" columnGap={1} flexShrink={0}>
             {button('handoff', handoffLabel, commanderSending || !!c.handoffBlocked || (!!c.handoff && !['confirmed', 'failed'].includes(c.handoff.state)), ['commander-handoff'])}
-            {button('say-status', '狀況', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'status'])}
-            {button('say-continue', '繼續', commanderSending || !!c.sayBlocked, ['commander-say', '--text', 'continue'])}
+            {button('say-status', '狀況', sayOff, ['commander-say', '--text', 'status'])}
+            {button('say-continue', '繼續', sayOff, ['commander-say', '--text', 'continue'])}
             {c.recommend ? button('recommend', '照推薦', commanderSending, ['commander-recommend', '--id', c.recommend.id]) : <Box key="commander-slot:recommend" width={chipWidth('照推薦')} height={1} flexShrink={0} />}
           </Box>
         </Box>
+        {!!upkeepRows && <Box key="commander-upkeep-row" flexDirection="row" width={cols} height={1} flexShrink={0}>
+          {cols >= 80 && <Box key="commander-upkeep-gap" width={cols - buttonsWidth} height={1} flexShrink={0} />}
+          <Box key="commander-upkeep" width={upkeepWidth} height={1} flexDirection="row" columnGap={1} flexShrink={0}>
+            {button('say-align', '整理文件', sayOff, ['commander-say', '--text', 'align'])}
+            {button('say-tidy', '清舊線', sayOff, ['commander-say', '--text', 'tidy'])}
+          </Box>
+        </Box>}
       </Box>
     }
     // A motion family already says what it means (「◊⋄ 交替＝目前要回答」), so only plain glyphs take the state word.

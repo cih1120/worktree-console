@@ -47,6 +47,6 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
   task-clean [--dir <任務>] [--json]（預設只預覽）| task-clean --yes | task-clean --restore <清理編號>
   task-clean --own [--yes] | task-clean --approve（同意 watcher 自動清理）
 總指揮按鈕（console.mjs 頂層指令，只有綁定本任務的總指揮視窗能用）
-  commander-say --text status|continue（送「狀況」／「繼續」，只收這兩個）
+  commander-say --text status|continue|align|tidy（送「狀況」／「繼續」／整理文件與清舊線的觸發語，只收這幾個）
   commander-recommend --id <題>（用第一個待決題的建議選項回答；沒有建議或題目已變更就拒絕）
 `;
