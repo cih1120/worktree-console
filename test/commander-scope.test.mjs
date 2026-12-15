@@ -1334,3 +1334,76 @@ test("未登記的工作線分身可交棒給自己的分頁", (t) => {
   const paneless = readCommanderScope({ env: { ...f.env, HERDR_PANE_ID: "" }, sessionId: "worker-a" });
   assert.match(paneless.mutation({ path: f.workA, alive: true }).reason, /其他已登記任務/);
 });
+
+test("任務綁定總指揮用 start --kind agy 開新線：自動綁定新分頁並送出首則指令，別任務仍無法碰", (t) => {
+  const f = fixture(t);
+  const w = world(f);
+  const newPath = path.join(f.root, "new-agy-line");
+  const started = w.run(path.join(scripts, "console.mjs"), [
+    "start", "--repo", w.app, "--branch", "feat-agy-line", "--dir", "new-agy-line",
+    "--path", newPath, "--kind", "agy", "--name", "接後端新欄位", "--", "請完成接後端新欄位",
+  ]);
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  const handle = started.stdout.match(/^terminal:\s*(\S+)/m)?.[1];
+  assert.ok(handle, started.stdout);
+  assert.ok(fs.existsSync(newPath), "worktree should exist");
+  const sends = fs.readFileSync(path.join(f.env.FAKE_HERDR_DIR, "sends.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  const prompt = sends.find((s) => s.via === "prompt" && s.pane === handle);
+  assert.ok(prompt, "opening prompt should be sent");
+  assert.equal(prompt.text, "請完成接後端新欄位");
+  assert.ok(prompt.registryHandles.includes(handle), "new pane must be bound before prompt");
+  const scopeA = f.scope();
+  assert.equal(scopeA.visible(target(handle, newPath)), true);
+  assert.equal(scopeA.mutation(target(handle, newPath)).ok, true);
+  const scopeB = f.scope({ selfHandle: "w2:p1", sessionId: "other" });
+  assert.equal(scopeB.visible(target(handle, newPath)), false);
+  assert.match(scopeB.mutation(target(handle, newPath)).reason, /其他已登記任務/);
+  // Existing worktree belonging to another task (PROJ-2 -> workB) must still be refused by start.
+  const foreignStart = w.run(path.join(scripts, "console.mjs"), [
+    "start", "--repo", w.app, "--branch", "PROJ-2", "--dir", "hijack", "--kind", "agy", "--", "不可覆蓋",
+  ]);
+  assert.notEqual(foreignStart.status, 0);
+  assert.match(foreignStart.stdout + foreignStart.stderr, /拒絕操作/);
+});
+
+test("任務綁定總指揮用 open --kind agy：task-state 活線放行並綁定新分頁，已關線或別任務拒絕", (t) => {
+  const f = fixture(t);
+  const w = world(f);
+  const activeWork = path.join(f.root, "active-line");
+  const closedWork = path.join(f.root, "closed-line");
+  for (const [branch, dir] of [["ACTIVE-LINE", activeWork], ["CLOSED-LINE", closedWork]]) {
+    const r = spawnSync("git", ["worktree", "add", "-q", "-b", branch, dir], { cwd: w.app, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+  }
+  fs.writeFileSync(path.join(f.taskA, "task-state.json"), JSON.stringify({
+    schemaVersion: 1,
+    taskId: "task-a",
+    title: "任務 A",
+    timezone: "Asia/Taipei",
+    revision: 0,
+    createdAt: "2026-12-14T00:00:00Z",
+    updatedAt: "2026-12-14T00:00:00Z",
+    items: [],
+    reports: [],
+    events: [],
+    questions: [],
+    decisions: [],
+    authorizations: [],
+    runs: [],
+    claims: [],
+    lines: [
+      { id: "l-active", label: "活線", worktree: activeWork },
+      { id: "l-closed", label: "已關線", worktree: closedWork, status: "closed", closedAt: "2026-12-14T00:00:00Z" },
+    ],
+  }));
+  const opened = w.run(path.join(scripts, "console.mjs"), ["open", "--path", activeWork, "--kind", "agy"]);
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr);
+  const handle = opened.stdout.match(/^terminal:\s*(\S+)/m)?.[1];
+  assert.ok(handle, opened.stdout);
+  assert.equal(f.scope().mutation(target(handle, activeWork)).ok, true);
+  assert.match(f.scope({ selfHandle: "w2:p1", sessionId: "other" }).mutation(target(handle, activeWork)).reason, /其他已登記任務/);
+
+  const refusedClosed = w.run(path.join(scripts, "console.mjs"), ["open", "--path", closedWork, "--kind", "agy"]);
+  assert.notEqual(refusedClosed.status, 0);
+  assert.match(refusedClosed.stdout + refusedClosed.stderr, /拒絕操作/);
+});

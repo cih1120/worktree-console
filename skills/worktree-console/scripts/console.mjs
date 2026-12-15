@@ -61,7 +61,7 @@ import { commitsSince, dropBranch } from "./disposable.mjs";
 import { checkMutation, commanderReceipt, normalize, readCommanderScope } from "./commander-scope.mjs";
 import { ackReport, readTaskFolder, reportsOf, unacked, writeLiveState, freshness } from "./task-board.mjs";
 import { taskBoardModel, taskBoardText, rekeyBuckets } from "./task-view.mjs";
-import { newTask, bindTask, unbindTask, archiveTask, gcTasks, taskBoardIntro, unboundInTaskFolder } from "./task-home.mjs";
+import { newTask, bindTask, bindPane, unbindTask, archiveTask, gcTasks, taskBoardIntro, unboundInTaskFolder } from "./task-home.mjs";
 import { commanderAction } from "./commander-actions.mjs";
 import { readTaskTodos, renderTodos } from "./task-todos.mjs";
 import { beginSourceHandoff, recordTaskPane, markTaskHandoffUnknown, inspectTaskHandoff, handoffPayloadHash, confirmTaskHandoff, closeTaskSource } from "./task-handoff.mjs";
@@ -1269,6 +1269,12 @@ function agentKind() {
   return kind;
 }
 
+function bindOpenedPane(m, handle) {
+  if (m.name !== "herdr" || !process.env.HERDR_SOCKET_PATH) return;
+  const scope = readCommanderScope();
+  if (!scope.reason && scope.task) bindPane(handle, scope.task);
+}
+
 function open() {
   if (!values.path) fail("用法：console.mjs open --path <worktree> [--kind claude|agy] [--continue]");
   const kind = agentKind();
@@ -1277,6 +1283,7 @@ function open() {
   const m = manager();
   const created = m.create(target, { kind, args: values.continue ? ["--continue"] : [] });
   if (!created.ok) fail(`未開分頁：${created.code}`);
+  bindOpenedPane(m, created.handle);
   const ready = m.waitReady(created.handle, 60000);
   if (!ready.ok) fail(`未就緒：${ready.code}（terminal ${created.handle}）`);
   console.log(`terminal: ${created.handle}`);
@@ -1296,17 +1303,23 @@ function start() {
   rememberRepo(main);
   const label = values.ticket?.toUpperCase() ?? values.name ?? values.branch;
   let target = gitWorktrees(main).find((w) => w.branch === values.branch)?.path ?? null;
-  if (!target) {
+  let createdWorktree = false;
+  if (target) {
+    requireMutation({ path: target, creating: "open" });
+  } else {
     const want = values.path ? path.resolve(values.path) : path.join(worktreeHome(), path.basename(main), values.dir);
+    requireMutation({ path: want, creating: "new" });
     const has = git(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${values.branch}`]).ok;
     fs.mkdirSync(path.dirname(want), { recursive: true });
     const add = git(main, ["worktree", "add", ...(has ? [want, values.branch] : ["-b", values.branch, want])], { timeout: 120_000 });
     if (!add.ok) fail(`[${label}] 未開工：建 worktree 失敗：${add.err}`);
     target = realpath(want);
+    createdWorktree = true;
     recordWorktree(target, { ticket: values.ticket?.toUpperCase() ?? null, displayName: values.name ?? null, interview: values.interview, repo: path.basename(main) });
   }
-  const opened = m.create(target, { label, kind });
+  const opened = m.create(target, { label, kind, scopeCreate: createdWorktree ? "new" : "open" });
   if (!opened.ok) fail(`[${label}] 未開工：開分頁失敗（${opened.code}）`);
+  bindOpenedPane(m, opened.handle);
   console.log(`worktree: ${target}`);
   console.log(`terminal: ${opened.handle}`);
   if (!opened.ready) fail(`[${label}] 未開工：新分頁沒就緒（${opened.code}），用 \`${screenHint(opened.handle)}\` 看畫面`);

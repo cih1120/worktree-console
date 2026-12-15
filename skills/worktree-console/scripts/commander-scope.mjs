@@ -260,13 +260,43 @@ export function readCommanderScope({ env = process.env, selfHandle = env.HERDR_P
     } catch (e) { return refused(`worktree 的記錄無法確認（${e.message}）`); }
     return recorded ? { ok: true } : null;
   }
+  // For opening/starting a pane in a worktree: allow a freshly created worktree (`creating === "new"`) or an active
+  // (non-closed) line registered in this task's task-state.json (`creating === "open"`), provided no other task mentions it.
+  function openable(target, creating) {
+    if (creating !== "new" && creating !== "open") return null;
+    const root = normalize(target.path || target.cwd);
+    if (!root) return refused("目標工作目錄無法確認");
+    const hasGit = fs.existsSync(path.join(root, ".git"));
+    try {
+      const foreignFolders = new Set();
+      for (const folder of new Set([...registered, ...legacy].map((r) => r.task))) {
+        if (owner(folder) === self) continue;
+        foreignFolders.add(folder);
+        const resolvedOwner = owner(folder);
+        if (resolvedOwner && resolvedOwner !== UNKNOWN) foreignFolders.add(resolvedOwner);
+      }
+      for (const folder of foreignFolders) {
+        if (hasGit && worktreeRecord(folder, root, env).mentioned) {
+          return refused(`這個 worktree 也記在其他已登記任務（${folder}）`);
+        }
+      }
+      if (creating === "new") return { ok: true };
+      const stateFile = path.join(self, "task-state.json");
+      if (fs.existsSync(stateFile)) {
+        for (const line of JSON.parse(fs.readFileSync(stateFile, "utf8")).lines ?? []) {
+          if (line.status !== "closed" && !line.closedAt && normalize(line.worktree) === root) return { ok: true };
+        }
+      }
+    } catch (e) { return refused(`worktree 的記錄無法確認（${e.message}）`); }
+    return null;
+  }
   // The owners of the pane an unregistered session is standing in, or null: own live pane, matching session id, no unreadable records.
   function ownPaneOwners(target, claimed = owners(target)) {
     if (!ownPane || task || doubt.size || !selfHandle || target.handle !== selfHandle || !(target.alive ?? !!target.agent)) return null;
     if (!sessionId || sessionId !== target.sessionId) return null;
     return claimed;
   }
-  function mutation(target, { closing = null } = {}) {
+  function mutation(target, { closing = null, creating = null } = {}) {
     if (reason) return refused(reason);
     const cwd = target.cwd || target.worktreePath || target.path;
     if (cwd && !normalize(cwd)) return refused("目標工作目錄無法確認");
@@ -285,6 +315,8 @@ export function readCommanderScope({ env = process.env, selfHandle = env.HERDR_P
     if (!target.handle && receiptsByTask.get(self)?.has(normalize(target.path || target.cwd))) return { ok: true };
     const closed = closing && closable(target, closing);
     if (closed) return closed;
+    const opened = !target.handle && creating && openable(target, creating);
+    if (opened) return opened;
     return refused("這個 session 不在本任務內：它若是本任務的工作線，請它執行 console.mjs task-bind <任務資料夾> 後再送；要改用 herdr agent prompt 等方式繞過，先問 Hannah");
   }
   function visible(target) {
@@ -367,7 +399,7 @@ export function checkMutation(manager, target, expected = null, actor = null) {
   // A path belongs to every receipt pointing at it, even after the pane closes.
   const owned = scope.receipts.filter((r) => r.worktree === p);
   if (owned.some((r) => !scope.sameTask(r.task))) return refused("這個 worktree 屬於其他已登記任務");
-  return scope.mutation({ path: p, alive: true }, { closing: target.closing });
+  return scope.mutation({ path: p, alive: true }, { closing: target.closing, creating: target.creating });
 }
 
 // Cache handoff is a continuation of a console action, not a new global action

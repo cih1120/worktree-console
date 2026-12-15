@@ -10,7 +10,8 @@ function guardedTerminals(manager) {
       get(target, key) {
         if (["send", "type", "key", "closeTab", "closeWorktree", "create"].includes(key)) {
           return (handle, ...args) => {
-            const decision = checkMutation(target, key === "closeWorktree" ? { path: handle, closing: handle } : key === "create" ? { path: handle } : { handle });
+            const createMode = key === "create" ? (args[0]?.scopeCreate ?? "open") : null;
+            const decision = checkMutation(target, key === "closeWorktree" ? { path: handle, closing: handle } : key === "create" ? { path: handle, creating: createMode } : { handle });
             if (!decision.ok) return { ok: false, code: decision.reason, ...(key === "create" ? { launchStage: "not-started" } : {}) };
             return target[key](handle, ...args);
           };
