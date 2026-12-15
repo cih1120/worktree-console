@@ -76,13 +76,22 @@ test("a pane that is already gone counts as closed", (t) => {
 });
 
 test("a working or blocked pane is refused whatever agent runs in it", (t) => {
-  for (const [workerAgent, workerStatus] of [["codex", "working"], ["claude", "blocked"]]) {
+  for (const [workerAgent, workerStatus] of [["codex", "working"], ["claude", "blocked"], ["agy", "blocked"], ["agy", "working"]]) {
     const f = fixture(t, { workerAgent, workerStatus });
     const result = f.close("w1:p2");
     assert.equal(result.status, 1, `${workerAgent} ${workerStatus}`);
     assert.match(result.stdout, /還沒停下/);
     assert.equal(f.closes().length, 0);
   }
+});
+
+test("an agy pane with a running agy executor run is refused until submitted", (t) => {
+  const f = fixture(t, { workerAgent: "agy", workerStatus: "done", runs: [{ id: "run-agy-1", status: "running", label: "agy實作", executor: { host: "agy", id: "code" } }] });
+  const refused = f.close("w1:p2");
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stdout, /執行中的工作（agy實作）/);
+  const done = fixture(t, { workerAgent: "agy", workerStatus: "done", runs: [{ id: "run-agy-1", status: "submitted", executor: { host: "agy", id: "code" } }] });
+  assert.equal(done.close("w1:p2").status, 0);
 });
 
 test("a pane with no agent closes only when it shows a shell prompt", (t) => {

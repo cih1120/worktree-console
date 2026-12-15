@@ -10,18 +10,18 @@ import { readPresence } from "./presence.mjs";
 export const KEEPALIVE_AFTER_MS = 50 * 60 * 1000;
 export const HANDOFF_TOKENS = 150_000;
 const PRUNE_MS = 24 * 60 * 60 * 1000;
-const MENU_TOOL = "AskUserQuestion";
+const MENU_TOOLS = new Set(["AskUserQuestion", "ask_question"]);
 
 const squash = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
 // A session that wrote a handoff has a successor (or one on the way); keeping the old one warm only pays for it.
 const handedOff = (sessionId) => !!sessionId && fs.existsSync(path.join(scopePaths().receipts, `${sessionId}.handed-off`));
 
-// ⏸ or a 💬 asked in plain text; 🔐, an open menu, 💤, archived and throwaway sessions are never touched.
+// ⏸ or a 💬 asked in plain text; 🔐, an open menu, 💤, agy, archived and throwaway sessions are never touched.
 function keepable(session, status) {
-  if (session.archived || session.disposable || !session.agent) return false;
+  if (session.archived || session.disposable || !session.agent || session.agent.kind === "agy") return false;
   if (status.kind === "done") return true;
-  return status.kind === "waiting" && !status.menu && !(session.agent.toolName === MENU_TOOL && session.agent.state !== "done");
+  return status.kind === "waiting" && !status.menu && !(MENU_TOOLS.has(session.agent.toolName) && session.agent.state !== "done");
 }
 
 function entriesOf(file) {

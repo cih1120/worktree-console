@@ -2,7 +2,7 @@ import { normalize, taskIdentity, herdrKey } from "./commander-scope.mjs";
 
 const WORKER = "worker:";
 // A dispatch:<role> executor may be named like a line, so only the hosts a worker tab runs under count.
-const TAB_HOSTS = new Set(["herdr", "claude"]);
+const TAB_HOSTS = new Set(["herdr", "claude", "agy"]);
 const list = (value) => Array.isArray(value) ? value : [];
 
 /**

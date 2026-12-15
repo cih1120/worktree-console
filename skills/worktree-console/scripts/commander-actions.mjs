@@ -90,7 +90,7 @@ export function commanderContext(manager, snap = manager.snapshot()) {
 
 function blocked(ctx, now, kept) {
   if (ctx.reason) return ctx.reason;
-  if (!ctx.agent || !["done", "idle", "waiting"].includes(ctx.agent.state) || ctx.agent.toolName === "AskUserQuestion") return "這輪結束後可操作";
+  if (!ctx.agent || !["done", "idle", "waiting"].includes(ctx.agent.state) || ctx.agent.toolName === "AskUserQuestion" || ctx.agent.toolName === "ask_question") return "這輪結束後可操作";
   if (kept) return "上游正在保溫或自動交棒，暫停操作";
   return null;
 }

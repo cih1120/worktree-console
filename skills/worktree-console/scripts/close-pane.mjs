@@ -32,7 +32,7 @@ export function closeRefusal(manager, handle, { env = process.env, readState = r
     const last = screen.ok ? screen.terminal.tail.filter((l) => l.trim()).at(-1) ?? "" : "";
     if (!SHELL_PROMPT.test(last)) return "分頁上沒有 agent，也看不出停在 shell 提示字元；交給 Hannah";
   }
-  const agent = raw?.agent === "claude" ? manager.agentOf(handle) : null;
+  const agent = raw?.agent === "claude" || raw?.agent === "agy" ? manager.agentOf(handle) : null;
   if (agent && !STOPPED.has(agent.state)) return `分頁還沒停下（${agent.state}${agent.toolName ? `：${agent.toolName}` : ""}）`;
   const owned = checkMutation(manager, { handle }, agent?.sessionId ? { sessionId: agent.sessionId } : null);
   if (!owned.ok) return owned.reason;

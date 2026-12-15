@@ -49,8 +49,8 @@ const mergedNote = (nodes) => {
 // The 工作線 tab's buckets: 待決 rows and 外派 runs. Reduced states (items/reports/events only) carry no runs or questions, so every
 // collection is read defensively.
 // A waiting session only asks Hannah something while it shows a menu; a pane that ended its turn is not 待決.
-const MENU_TOOL = "AskUserQuestion";
-const asksHer = (session) => !!session.status?.menu || (session.agent?.toolName === MENU_TOOL && session.agent?.state !== "done");
+const MENU_TOOLS = new Set(["AskUserQuestion", "ask_question"]);
+const asksHer = (session) => !!session.status?.menu || (MENU_TOOLS.has(session.agent?.toolName) && session.agent?.state !== "done");
 const kindOf = (session) => session.status?.kind;
 const sessionRow = (session, name) => session.status?.kind === "permission"
   ? pendingRow("要看一眼", name, "分頁在等你授權")

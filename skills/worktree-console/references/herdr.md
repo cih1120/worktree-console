@@ -19,9 +19,9 @@
 | 指令 | 用途 |
 | --- | --- |
 | `console.mjs commander-open --dir <任務資料夾> [--name <分頁名>] [--gen <N>]` | 只在 herdr：開一個不搶焦點的新分頁，命名 `<名稱>｜總指揮 v<N>`（名稱預設任務標題前 12 格寬，N 預設同名最高版加 1）、預綁任務、啟動總指揮 claude 並送出接手指令，等它在 transcript 出現；印 `terminal: <pane>` 與 `name: <分頁名>`。任一步失敗印 `commander-open 失敗：<步驟>：<原因>` 並 exit 1，只復原這次的預綁定，分頁留著 |
-| `console.mjs start --repo R --branch B --dir <資料夾名稱> [--ticket KEY-n \| --name <暱稱>] [--interview] -- <首則指令>` | herdr 模式的開工：建 worktree（預定 repo 已有 worktree 用著 B 就沿用、不改自記紀錄）、自記票號、在該 repo 的工作區開分頁啟動 claude、送首則指令。印 `worktree: <path>` 與 `terminal: <pane id>`；失敗印 `[票號] 未開工：<原因>` 並 exit 1 |
-| `console.mjs open --path P [--continue]` | 在沒有 claude 分頁的 worktree 開一個（`--continue` 接續上次對話），印 `terminal: <pane id>` |
-| `console.mjs move --repo R <代號>[#n] [--to <工作區名稱>]` | 使用者說「把 <代號> 搬到 <工作區>」或「把 <代號> 搬回去」時跑：在目標工作區開新分頁、`--resume` 接續同一段對話、登記到原對話檔與票號，接上後才關舊分頁。不帶 `--to` 搬回 repo 名的工作區（沒有就新開）；`--to` 的工作區不存在就拒絕、不新開；已在目的地就回一句不用搬。只搬停下來的 session（⏸、💬、💤），執行中、等授權、異常一律拒絕。輸出逐字轉貼；失敗時舊分頁保留 |
+| `console.mjs start --repo R --branch B --dir <資料夾名稱> [--kind claude\|agy] [--ticket KEY-n \| --name <暱稱>] [--interview] -- <首則指令>` | herdr 模式的開工：建 worktree（預定 repo 已有 worktree 用著 B 就沿用、不改自記紀錄）、自記票號、在該 repo 的工作區開分頁啟動 claude 或 agy（`--kind agy` 略過 Claude 額度閘門）、送首則指令。印 `worktree: <path>` 與 `terminal: <pane id>`；失敗印 `[票號] 未開工：<原因>` 並 exit 1 |
+| `console.mjs open --path P [--kind claude\|agy] [--continue]` | 在沒有受管分頁的 worktree 開一個 claude 或 agy 分頁（`--continue` 接續上次對話），印 `terminal: <pane id>` |
+| `console.mjs move --repo R <代號>[#n] [--to <工作區名稱>]` | 使用者說「把 <代號> 搬到 <工作區>」或「把 <代號> 搬回去」時跑：在目標工作區開新分頁、依原本 agent 類型用 `--resume`（claude）或 `-r`（agy）接續同一段對話、登記到原對話檔與票號，接上後才關舊分頁。不帶 `--to` 搬回 repo 名的工作區（沒有就新開）；`--to` 的工作區不存在就拒絕、不新開；已在目的地就回一句不用搬。只搬停下來的 session（⏸、💬、💤），執行中、等授權、異常一律拒絕。輸出逐字轉貼；失敗時舊分頁保留 |
 | `console.mjs misjudge --repo R <代號>[#n] <實際狀態>` | 使用者說「<代號> 狀態錯了，其實是 X」時跑：記一筆人工誤判（看板當下顯示、herdr 原始狀態、使用者說的實際狀態），輸出逐字轉貼 |
 | `console.mjs herdr-report [--since 7d] [--out <檔案>] [--notes <試跑筆記.md>]` | 試跑評估報告（HTML），印報告路徑與結論段，原樣轉貼；`--notes` 把筆記裡每個 `- ` 開頭的行列成「試跑中發現的問題與處理」 |
 | `linear.mjs issue <票號>`、`linear.mjs todo`、`linear.mjs state <票號> <狀態名>`、`linear.mjs estimate <票號> <數字>` | 讀票（含母票與子票）、列待開工的票、改票的狀態、改估點（只此兩項可寫）；加 `--json` 給程式讀 |
@@ -48,6 +48,7 @@ herdr 只回報 idle／working／blocked／done／unknown，中控台再讀子 s
 - unknown：紀錄最後一筆是 Claude 回完話 → 照一般規則判 ⏸ 回覆完畢或 💬 等待回應；工具還在跑 → 🔄 執行中，畫面上開著授權框或選單 → 照 blocked 規則分類。
 - idle／done：herdr 看過的完成也會變 idle，所以紀錄裡下過指令且回完話就算 ⏸ 回覆完畢，沒下過指令才算 💤 閒置。
 - blocked 或 unknown 但紀錄讀不到（hook 沒登記、檔案損毀）→ **⚠️ session 異常，需手動排程**：排在待回覆與專注排隊的最前面，詳情附子 session 畫面；使用者回它時原文照送（打字＋Enter，不轉成 a、b、c），送完回一行 `[代號] 已原文送出（session 異常，請到分頁確認）`。
+- `agy` 分身（需已裝 `herdr integration install antigravity-cli`）：狀態採 herdr 畫面偵測，對話紀錄讀 `~/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl`（`ask_question` 歸 💬 等待回應；尚未寫出紀錄就 `blocked` 時顯示畫面摘要，不誤判為異常）。
 
 每次讀狀態腳本都會在 `~/.config/worktree-console/herdr-audit.jsonl` 寫一筆對照紀錄（herdr 原始狀態、中控台顯示的狀態、只從對話紀錄與畫面推出的狀態，三者不一致時標出），中控台不讀、不改它。
 
