@@ -2,7 +2,8 @@ import path from "node:path";
 import os from "node:os";
 import { normalize } from "./commander-scope.mjs";
 import { displayWidth as cells, graphemes } from "./display-width.mjs";
-import { runLiveness } from "./task-runs.mjs";
+import { activeRun, runLiveness } from "./task-runs.mjs";
+import { namedItem, queuePreview } from "./task-fork-lines.mjs";
 import { workerSessionFinder } from "./task-run-worker.mjs";
 import { RUN_STATUSES, TERMINAL_RUN_STATUSES } from "./task-schema.mjs";
 import { TODO_GLYPHS, STAR } from "./fork-glyphs.mjs";
@@ -71,7 +72,7 @@ function glanceRows(entries) {
   };
 }
 
-function panelBuckets({ folder, sessions, self, scope, lineOf, say = (text) => text, liveHandles, now = Date.now() }) {
+function panelBuckets({ folder, sessions, self, scope, lineOf, say = (text) => text, liveHandles, now = Date.now(), pending }) {
   const state = folder.state ?? {};
   const items = list(state.items);
   const titleOf = (id) => { const item = items.find((entry) => entry.id === id); return say(item?.titleFull ?? item?.title ?? ""); };
@@ -80,7 +81,6 @@ function panelBuckets({ folder, sessions, self, scope, lineOf, say = (text) => t
   const runs = list(state.runs);
   // 待決 is what waits on Hannah, in the three groups 「狀況」 lists (question-card.mjs): a group's name, an idle pane or
   // another session's stop is never a question.
-  const pending = pendingForHannah(state, { now, say });
   const entry = (group) => (row) => ({ key: row.key, kind: row.kind, group, name: row.row, card: row.card, sessionId: null });
   const { asking, unreadable } = glanceRows(others.map((session) => ({ key: session.paneKey, session, name: nameOf(session, lineOf(session)) })));
   const attention = [
@@ -168,6 +168,15 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
     // Full wording, with ids named from the notes' name table; the panel clips what does not fit.
     const say = (text) => expandCodes(text, folder.names);
     const titleText = (item) => say(item.titleFull ?? item.title);
+    const lineById = firstById(folder.state.lines);
+    const named = (item) => namedItem(folder.state, item, { items: itemById, lines: lineById, say });
+    const delegated = new Set(list(folder.state.runs).filter(run => run && (activeRun(run) || run.status === "queued")).map(run => run.itemId));
+    const own = folder.state.items.filter(item => item.kind === "leaf" && !delegated.has(item.id));
+    const doing = own.filter(item => item.status === "doing").map(item => ({
+      key: `doing:${item.id}`, name: named(item), state: "doing", detail: say(item.nextActionFull ?? item.nextAction ?? ""), at: null,
+    }));
+    const pending = pendingForHannah(folder.state, { now, say });
+    const { queued, note } = queuePreview(folder.state, { now, glance: pending.glance, leaves: own });
     // Rails grow by one column group per depth, so a grandchild keeps its parent's trunk instead of restarting at ├─.
     function addItem(section, item, rails = "", continuation = "") {
       const at = changedAt(item);
@@ -221,7 +230,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
     // The 工作線 rows are extra to the board: one record they cannot read leaves them empty instead of failing the text board and the events too.
     let buckets;
     const liveHandles = terminals.length ? new Set(terminals.map((terminal) => terminal.handle).filter(Boolean)) : undefined;
-    try { buckets = panelBuckets({ folder, sessions, self, scope, lineOf, say, liveHandles, now }); } catch { buckets = { attention: [], runs: [] }; }
+    try { buckets = panelBuckets({ folder, sessions, self, scope, lineOf, say, liveHandles, now, pending }); } catch { buckets = { attention: [], runs: [] }; }
     sections.sort((a, b) => STATE_SECTION_ORDER[a.key] - STATE_SECTION_ORDER[b.key]);
     // Each unread report belongs to exactly one item card, so the section total is the sum.
     for (const section of sections) section.stars = section.cards.reduce((total, card) => total + card.star, 0);
@@ -232,6 +241,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
       !(run.hostIds?.ownerPane && run.hostIds.pane && run.hostIds.pane !== run.hostIds.ownerPane && sessionHandles.has(run.hostIds.pane))).length;
     return {
       key: physical(folder.dir), taskId: view.taskId, revision: view.revision,
+      execution: { doing, preview: queued.slice(0, 3).map(named), total: queued.length, note },
       commander, name: view.title, todos: view.tree.map(todoOf), buckets, timelineRows: safeTimelineRows(folder.state, view.timeline),
       pending: buckets.attention.filter((row) => row.group === "answer").map((row) => row.name), unacked: view.reports.filter(report => report.unread).length,
       orphanReports: [], workers: countedSessions.length + independentWorkers,

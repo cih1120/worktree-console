@@ -147,7 +147,7 @@ async function start($: any, on: On, world: World, env: Record<string, string> =
     world.toasts.push(e.text)
     return { value: undefined }
   })
-  on('ui.focus', async (_$, e) => {
+  on('ui.focus', { plugin: '*' }, async (_$, e) => {
     world.focused.push((e as any).element ?? (e as any).key)
     return {}
   })
@@ -1283,7 +1283,7 @@ test('密集共用詳情固定高度，長問題與 options 能翻頁讀完整�
 
 // The SDK exposes ring moves and Button presses, not the terminal key dispatcher.
 const personFocus = ($: Engine, element: string) => $.ui.focus({ component: 'Pane', requestId: PANE, plugin: PLUGIN, element, origin: { kind: 'person' } })
-async function hotkey(ui: Mounted, key: string) {
+async function hotkey(ui: Pick<Mounted, 'findAll' | 'press'>, key: string) {
   const button = (await ui.findAll({ type: 'Button' })).find(node => node.props.hotkey === key)
   expect(button).toBeDefined()
   await ui.press({ key: button!.key })
@@ -2815,8 +2815,75 @@ async function demoUi($: Engine, on: On, cols: number, rows: number, extra: obje
   const ui = await $.ui.mount({ ...pane(cols, rows), surface: 'terminal' })
   return { w, ui, clock }
 }
-const rowText = async (ui: Mounted, key: string) => (await ui.find({ key }))!.text.trimEnd()
+const rowText = async (ui: Pick<Mounted, 'find'>, key: string) => (await ui.find({ key }))!.text.trimEnd()
 const textNode = async (ui: Mounted, value: string, within?: string) => (await ui.findAll({ type: 'Text' })).find(node => node.text === value)!
+
+const execution = {
+  doing: [{ key: 'doing:mine', name: '訂單頁：確認欄位', state: 'doing', detail: '比對交期', at: null }],
+  preview: ['訂單頁：姓名', '訂單頁：電話', '驗證：收件人'], total: 4, note: '分組清單，跨組先後未確認',
+}
+
+test('正本工作線顯示版本、等你處理、執行順序與分組預覽，按 g 到完整待辦', async ($, on) => {
+  const { ui } = await demoUi($, on, 46, 40, {}, { execution, freshness: { stale: true, observedAgoMs: 17 * 60000 } })
+  expect(await rowText(ui, 'task-header')).toMatch(/版本 8.*資料 17 分前/)
+  const screen = await rowText(ui, 'task-window')
+  expect(screen).toContain('等你處理')
+  expect(screen).toContain('要看一眼 2')
+  expect(screen).toContain('執行順序')
+  expect(screen).toContain('外派中')
+  expect(screen).toContain('中斷')
+  expect(screen).toContain('總指揮 訂單頁：確認欄位')
+  expect(screen).toContain('比對交期')
+  expect(screen).toContain('分組清單，跨組先後未確認')
+  expect(screen).toContain('非執行承諾')
+  for (const item of execution.preview) expect(screen).toContain(item)
+  expect(screen).toContain('3/4')
+  expect(screen).toContain('g 待辦看完整清單')
+  await hotkey(ui, 'g')
+  expect(await rowText(ui, 'tabs')).toContain('⋄ 待辦 4 ⋄')
+  await ui.unmount()
+})
+
+test('窄視窗優先顯示等待處理的問題，Page 可看完每列與預覽，9 仍印完整待決', async ($, on) => {
+  const attention = [
+    ...Array.from({ length: 12 }, (_, i) => ({ key: `q:${i}`, kind: 'question', group: 'answer', name: `要回答｜第${i + 1}題` })),
+    { key: 'accept', kind: 'accept', group: 'accept', name: '要驗收｜訂單頁' },
+    { key: 'perm@1', kind: 'permission', group: 'glance', name: '要看一眼｜等你授權' },
+  ]
+  const { ui, w } = await demoUi($, on, 36, 19, {}, { execution, buckets: { attention, runs: [] } })
+  expect(await rowText(ui, 'task-window')).toContain('要回答｜第1題')
+  expect(cardWidth(await rowText(ui, 'task-pending'))).toBeLessThanOrEqual(36)
+  const screens = [await rowText(ui, 'task-window')]
+  for (let i = 0; i < 8 && !screens.at(-1)!.includes('完整清單'); i++) {
+    await $.ui.scroll({ component: 'Pane', requestId: PANE, offset: 0, by: 19, bodyRows: 19, contentRows: 19, origin: { kind: 'person' } })
+    screens.push(await rowText(ui, 'task-window'))
+  }
+  for (const row of attention) expect(screens.join('\n')).toContain(row.name)
+  expect(screens.at(-1)).toContain('完整清單')
+  expect(w.shown).toEqual([])
+  await hotkey(ui, '9')
+  const full = w.writes[`${HOME}/show/${encodeURIComponent('待決')}.md`]
+  for (const row of attention) expect(full).toContain(row.name)
+  await ui.unmount()
+})
+
+test('待決選取不投遞，9 查看所選授權，8 只能把目前的分頁移到隊尾', async ($, on) => {
+  const attention = [
+    { key: 'menu@1', kind: 'waiting', group: 'glance', name: '要看一眼｜分頁選單' },
+    { key: 'perm@1', kind: 'permission', group: 'glance', name: '要看一眼｜等你授權' },
+  ]
+  const { ui, w } = await demoUi($, on, 46, 24,
+    { sessions: [card('menu'), card('perm', { status: '等待授權' })], queue: [{ key: 'menu@1', isNew: false }] },
+    { execution, buckets: { attention, runs: [] } })
+  expect(await ui.find({ key: 'hotkey:later' })).toBeUndefined()
+  await personFocus($, 'name:perm@1')
+  expect(w.calls.filter(call => call[0] !== 'focus')).toEqual([])
+  await hotkey(ui, '9')
+  expect(w.shown).toEqual(['perm'])
+  await hotkey(ui, '8')
+  expect(w.calls).toContainEqual(['focus-later'])
+  await ui.unmount()
+})
 
 test('工作線 46 欄：待決框、外派區段與卡片列照 demo 逐列相同', async ($, on) => {
   const { ui } = await demoUi($, on, 46, 40)

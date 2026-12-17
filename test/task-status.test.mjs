@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { STATE, NOW } from "./fixtures/task-status/state.mjs";
 import { lineView, statusView } from "../skills/worktree-console/scripts/task-status.mjs";
+import { lineRows } from "../skills/worktree-console/scripts/task-fork-lines.mjs";
 import { statusCounts } from "../skills/worktree-console/scripts/question-card.mjs";
 import { makeTask, cli } from "./fixtures/task-cli.mjs";
 
@@ -137,4 +138,80 @@ test("主動回報範本：第二行永遠是「要你」，做完只列這段�
   assert.match(second, /^要你：\d+ 件，見下$/);
   assert.match(brief, /\*\*在跑（2）\*\*/);
   assert.match(briefView(STATE, { since: NOW + 1, now: NOW }), /\*\*做完（0）\*\*\n沒有。/);
+});
+
+const grouped = {
+  title: "分組任務", revision: 7,
+  items: [
+    { id: "g2", title: "查詢", kind: "group", order: 2 },
+    { id: "g1", title: "登入", kind: "group", order: 1 },
+    { id: "search", title: "搜尋", kind: "leaf", status: "queued", parentId: "g2", order: 1 },
+    { id: "verify", title: "驗證", kind: "leaf", status: "queued", parentId: "g1", order: 2 },
+    { id: "form", title: "表單", nextAction: "畫表單", kind: "leaf", status: "queued", parentId: "g1", order: 1 },
+  ],
+};
+const options = { notes: "/n", now: NOW };
+
+test("排隊先按大項分組，再照組內順序列出，反轉輸入也不變", () => {
+  const view = statusView(grouped, options);
+  assert.equal(view, statusView({ ...grouped, items: [...grouped.items].reverse() }, options));
+  assert.match(view, /分組清單，跨組先後未確認[\s\S]*登入：表單[\s\S]*登入：驗證[\s\S]*查詢：搜尋/);
+});
+
+test("狀況與單線都繼承工作線，明寫 null 就只保留父項名，暫放過期只列一次且不當下一步", () => {
+  const state = structuredClone(grouped);
+  state.lines = [{ id: "login", label: "帳號" }];
+  state.items.find((item) => item.id === "g1").lineId = "login";
+  state.items.find((item) => item.id === "verify").lineId = null;
+  state.items.unshift({ id: "paused", title: "簡訊", kind: "leaf", status: "parked", parentId: "g1", order: 0,
+    parkedReason: "預算不足", nextAction: "補測", nextActionFull: "額度恢復後補測", revisitAt: "2026-12-24T16:00:00Z", dueAt: "2026-11-01T08:00:00Z" });
+  const view = statusView(state, options);
+  assert.match(view, /帳號：表單[\s\S]*登入：驗證/);
+  assert.match(view, /暫放（1）[\s\S]*帳號：簡訊.*預算不足.*額度恢復後補測.*2026-12-25/);
+  assert.equal(view.match(/簡訊/g).length, 1);
+  const line = lineView(state, "帳號", options);
+  assert.match(line, /- 下一步：表單/);
+  assert.match(line, /排隊（1）[\s\S]*帳號：表單[\s\S]*暫放（1）/);
+  assert.doesNotMatch(line, /驗證|搜尋/);
+  assert.equal(lineRows(state)[0].nextAction, "畫表單");
+  state.items = state.items.filter((item) => item.id !== "form");
+  assert.equal(lineRows(state)[0].nextAction, undefined);
+  assert.match(lineView(state, "帳號", options), /下一步：沒有可排的下一步/);
+});
+
+test("交接只預覽分組順序與暫放數，狀況與交接都排除等人、到期和已有外派的排隊項目", async () => {
+  const { handoffDoc } = await import("../skills/worktree-console/scripts/task-handoff-doc.mjs");
+  const state = structuredClone(grouped);
+  const leaf = state.items.find((item) => item.id === "form");
+  state.items.push({ ...leaf, title: "部署", id: "later", order: 3, status: "parked" },
+    { ...leaf, title: "查信", id: "mail", order: 4, nextAction: "等 Hannah 回信" },
+    { ...leaf, title: "查款", id: "pay", order: 5, dueAt: "2026-10-10T12:00:00Z" },
+    { ...leaf, title: "查帳", id: "account", order: 6 });
+  state.runs = [{ id: "r", itemId: "account", status: "unknown" }];
+  const doc = handoffDoc(state, options);
+  assert.equal(doc, handoffDoc({ ...state, items: [...state.items].reverse() }, options));
+  assert.match(doc, /版次 7.*重讀.*task status/);
+  assert.match(doc, /暫放 1 項/);
+  for (const view of [doc, statusView(state, options)]) {
+    const queue = view.split("分組清單，跨組先後未確認").at(1)?.split("\n\n")[0];
+    assert.match(queue, /登入：表單[\s\S]*登入：驗證[\s\S]*查詢：搜尋/);
+    assert.doesNotMatch(queue, /查款|查信|查帳|部署/);
+  }
+  assert.doesNotMatch(handoffDoc(STATE, options), /排隊第 6 項/);
+});
+
+test("查不到與中斷的外派各自列出下一步，不算在跑也不算總指揮自做", async () => {
+  const { briefView } = await import("../skills/worktree-console/scripts/task-handoff-doc.mjs");
+  const state = structuredClone(STATE);
+  const run = state.runs[0];
+  run.status = "unknown";
+  run.nextAction = "先查回條";
+  state.runs.push({ ...run, id: "interrupted", status: "interrupted", itemId: "self-doing-001", nextAction: "核對結果檔" });
+  assert.equal(statusCounts(state, options).running, 0);
+  for (const view of [statusView(state, options), lineView(state, "panel-1127", options), briefView(state, { ...options, since: NOW })]) {
+    assert.match(view, /\*\*在跑（0）\*\*\n沒有。/);
+    assert.doesNotMatch(view, /總指揮自己做|已跑|外派：沒有在跑/);
+    assert.match(view, /滾動交接.*查不到.*先查回條/);
+    assert.match(view, /整理決策筆記.*中斷.*核對結果檔/);
+  }
 });

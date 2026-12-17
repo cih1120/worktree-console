@@ -2,6 +2,8 @@
 // The panel, 「狀況」, pending-hannah.md, the menus and the handoff all print through here; `task question ask` refuses a
 // question this file calls incomplete, and the tests reject a row it calls broken. Ids stay out of her view.
 import { activeRun } from "./task-runs.mjs";
+import { currentReport } from "./task-completion.mjs";
+import { namedItem } from "./task-fork-lines.mjs";
 
 /** What a question must carry so it reads alone, after any number of commander handoffs (2026-11-28 Hannah). */
 export const CARD_FIELDS = Object.freeze([
@@ -191,18 +193,21 @@ export function pendingForHannah(source, { now = Date.now(), say: named0 = (text
   const items = new Map(state.items.map((item) => [item.id, item]));
   const reports = new Map(state.reports.map((report) => [report.id, report]));
   const title = (item) => say(item.titleFull ?? item.title ?? "");
-  const named = (item) => {
-    const lines = state.lines ?? [];
-    const line = lines.find((entry) => entry.id === item.lineId);
-    const group = line ? line.labelFull ?? line.label : items.get(item.parentId) ? title(items.get(item.parentId)) : "";
-    return group && group !== title(item) ? `${say(group)}：${title(item)}` : title(item);
-  };
+  const lines = new Map(state.lines.map((line) => [line.id, line]));
+  const named = (item) => namedItem(state, item, { items, lines, say });
   const next = (item) => say(item.nextActionFull ?? item.nextAction ?? "");
   const leaves = (state.items ?? []).filter((item) => item.kind === "leaf" && !CLOSED.has(item.status));
   const answer = (state.questions ?? []).filter((question) => question.status === "open")
     .map((question) => ({ key: `question:${question.id}`, kind: "question", id: question.id, row: questionRow(question, { say }), card: questionCard(question, { say }) }));
-  const accept = acceptRows(leaves.filter((item) => item.status === "review" && item.review?.reviewer === "Hannah"
-    && !(source.runs ?? []).some((run) => run.itemId === item.id && activeRun(run))), { items, reports, title, named, say, now });
+  const active = new Set(records(source.runs).filter(activeRun).map((run) => run.itemId));
+  const reviewing = leaves.filter((item) => {
+    if (item.status !== "review" || item.review?.reviewer !== "Hannah") return false;
+    const report = reports.get(item.review.reportId);
+    return report && report.itemId === item.id && !report.history && currentReport(item, report)
+      && (!report.acceptance || report.acceptance.status === "pending")
+      && !active.has(item.id);
+  });
+  const accept = acceptRows(reviewing, { items, reports, title, named, say, now });
   const glance = leaves.filter((item) => ["blocked", "waiting", "queued"].includes(item.status) && WAITS_ON_HER.test(`${next(item)} ${item.waitingOnFull ?? item.waitingOn ?? ""}`))
     .map((item) => {
       const why = say(item.waitingOnFull ?? item.waitingOn ?? "") || next(item);
@@ -214,7 +219,7 @@ export function pendingForHannah(source, { now = Date.now(), say: named0 = (text
 /** The four numbers at the top of 「狀況」 (its second line and 在跑 heading), which the focus band shows as one line. */
 export function statusCounts(source, { now = Date.now() } = {}) {
   const { answer, accept, glance } = pendingForHannah(source, { now });
-  const runs = records(source.runs).filter((run) => run.status === "running");
+  const runs = records(source.runs).filter(activeRun);
   const doing = records(source.items).filter((item) => item.kind === "leaf" && item.status === "doing" && !runs.some((run) => run.itemId === item.id));
-  return { answer: answer.length, accept: accept.length, oldest: accept.length ? age(accept[0].items[0].review?.requestedAt, now) : "", glance: glance.length, running: runs.length + doing.length };
+  return { answer: answer.length, accept: accept.length, oldest: accept.length ? age(accept[0].items[0].review?.requestedAt, now) : "", glance: glance.length, running: runs.filter((run) => run.status === "running").length + doing.length };
 }

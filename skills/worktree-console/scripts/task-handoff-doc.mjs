@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { age, pendingForHannah, questionCard } from "./question-card.mjs";
+import { activeRun } from "./task-runs.mjs";
+import { namedItem, queuePreview } from "./task-fork-lines.mjs";
 import { expandCodes } from "./task-names.mjs";
 
 // The parts of a handoff and of a report to Hannah that the task state already knows, printed by the tool so no commander
 // rewrites them: open questions as cards, the policy's 「不做」 lines, runs in flight (handoff-doc); what moved since a point,
 // what runs, what waits on her (brief, 範本 C). The model only adds what the state does not hold.
 
-const CLOSED = new Set(["done", "cancelled"]);
 // policy.md sections a successor must not loosen, copied word for word.
 const POLICY_HEADINGS = /^##\s*(不做|不要做|每次都要她當下點頭)/;
 
@@ -35,15 +36,39 @@ export function openQuestionLines(state, { say = (text) => text } = {}) {
   });
 }
 
+const runState = (run) => run.status === "unknown" ? "查不到" : "中斷";
+
+export function unconfirmedLines(runs, { items, named, say, tag = () => "" }) {
+  const warnings = runs.filter((run) => run.status === "unknown" || run.status === "interrupted");
+  if (!warnings.length) return [];
+  return ["", `**外派未確認（${warnings.length}）**`, ...warnings.map((run) => {
+    const item = items.get(run.itemId);
+    const name = item ? named(item) : say(run.labelFull ?? run.label ?? "執行者不明");
+    return `- ${name}｜${runState(run)}｜下一步：${say(run.nextAction) || "核對外派結果"}${tag(run.id)}`;
+  })];
+}
+
 function runLines(state, now, say) {
   const items = new Map((state.items ?? []).map((item) => [item.id, item]));
-  const runs = (state.runs ?? []).filter((run) => ["running", "unknown", "interrupted"].includes(run.status));
+  const runs = (state.runs ?? []).filter(activeRun);
   if (!runs.length) return ["（沒有）"];
   return runs.map((run) => {
     const item = items.get(run.itemId);
     const name = say(item?.titleFull ?? item?.title ?? run.labelFull ?? run.label ?? "");
-    return `- ${name}｜${run.executor ? `${run.executor.host}:${run.executor.id}` : "執行者不明"}｜${run.status === "running" ? `已跑 ${age(run.startedAt, now)}` : run.status === "unknown" ? "查不到" : "中斷"}${run.resultFile ? `｜結果檔 ${run.resultFile}` : ""}｜run ${run.id}`;
+    return `- ${name}｜${run.executor ? `${run.executor.host}:${run.executor.id}` : "執行者不明"}｜${run.status === "running" ? `已跑 ${age(run.startedAt, now)}` : runState(run)}${run.nextAction ? `｜下一步：${say(run.nextAction)}` : ""}${run.resultFile ? `｜結果檔 ${run.resultFile}` : ""}｜run ${run.id}`;
   });
+}
+
+function queueLines(state, now, say) {
+  const { glance } = pendingForHannah(state, { now, say });
+  const { queued, parked, note } = queuePreview(state, { now, glance });
+  const items = new Map((state.items ?? []).map((item) => [item.id, item]));
+  const lines = new Map((state.lines ?? []).map((line) => [line.id, line]));
+  const preview = queued.slice(0, 5).map((item) => namedItem(state, item, { items, lines, say }));
+  return [
+    `排隊 ${queued.length} 項${queued.length > preview.length ? `（只列前 ${preview.length} 項）` : ""}｜暫放 ${parked.length} 項｜版次 ${state.revision}，接手時重讀 task status`,
+    ...[note, preview.join("、")].filter(Boolean),
+  ];
 }
 
 /** `task handoff-doc`: the sections a handoff copies from state, verbatim, in Chinese. */
@@ -62,6 +87,8 @@ export function handoffDoc(state, { notes, now = Date.now(), names = new Map() }
     "## 在途（外派紀錄）",
     "",
     ...runLines(state, now, say),
+    "",
+    ...queueLines(state, now, say),
   ].join("\n");
 }
 
@@ -87,11 +114,12 @@ export function briefView(state, { since, now = Date.now(), names = new Map() })
     const verdict = event.command === "report submit" ? "交件，等驗收" : "完成";
     done.push(`- ${title(item)}｜${verdict}${result ? `：${result}` : ""}${report?.evidence?.[0] ? `｜看 ${report.evidence[0]}` : ""}`);
   }
-  const running = (state.runs ?? []).filter((run) => run.status === "running").map((run) => {
+  const active = (state.runs ?? []).filter(activeRun);
+  const running = active.filter((run) => run.status === "running").map((run) => {
     const item = items.get(run.itemId);
     return `- ${item ? title(item) : say(run.labelFull ?? run.label ?? "")}｜${run.executor?.id ?? "?"}｜已跑 ${age(run.startedAt, now)}`;
   });
-  const doing = (state.items ?? []).filter((item) => item.kind === "leaf" && item.status === "doing" && !CLOSED.has(item.status) && !(state.runs ?? []).some((run) => run.status === "running" && run.itemId === item.id))
+  const doing = (state.items ?? []).filter((item) => item.kind === "leaf" && item.status === "doing" && !active.some((run) => run.itemId === item.id))
     .map((item) => `- ${title(item)}｜總指揮自己做`);
   const { answer, accept, glance } = pendingForHannah(state, { now, say });
   const mine = [...answer, ...accept, ...glance];
@@ -105,6 +133,7 @@ export function briefView(state, { since, now = Date.now(), names = new Map() })
     "",
     `**在跑（${running.length + doing.length}）**`,
     ...(running.length + doing.length ? [...running, ...doing] : ["沒有。"]),
+    ...unconfirmedLines(active, { items, named: title, say }),
     ...(mine.length ? ["", `**要你（${mine.length}）**`, ...mine.flatMap((entry) => entry.kind === "question" ? entry.card.map((line, i) => (i ? `   ${line}` : `- ${line}`)) : [`- ${entry.row}`])] : []),
   ].join("\n");
 }

@@ -37,6 +37,7 @@ type Attention = { key: string; kind: 'permission' | 'waiting' | 'question' | 'a
 type Buckets = { attention: Attention[]; runs: PanelCard[] }
 type TaskBoard = {
   buckets?: Buckets
+  execution?: { doing: PanelCard[]; preview: string[]; total: number; note: string }
   timelineRows?: { id: string; time: string; text: string }[]
   key?: string
   commander?: { label: string | null; sessionId: string | null; offline: boolean }
@@ -342,7 +343,11 @@ const TASK_STATUS = { waiting: '等待回應', permission: '等待授權', block
 const taskStatus = (state: TaskState) => TASK_STATUS[state]
 // An older console may still send lines and sessions; the panel draws only these two lists.
 const panelBuckets = (): Buckets => ({ attention: focus.taskBoard?.buckets?.attention ?? [], runs: focus.taskBoard?.buckets?.runs ?? [] })
-const taskCards = (): PanelCard[] => panelBuckets().runs
+const taskCards = (): { key: string }[] => {
+  const { attention, runs } = panelBuckets()
+  const execution = focus.taskBoard?.execution
+  return execution ? [...attention, ...runs, ...execution.doing] : runs
+}
 const isStopped = (card: PanelCard) => card.state === 'running' && Number.isFinite(card.stoppedAt)
 const attentionRows = () => panelBuckets().attention
 
@@ -355,6 +360,7 @@ const CARD_STATE: Record<string, { glyph: string; word: string; tone: Token }> =
   lost: { glyph: '?', word: '查不到', tone: 'blocked' },
   gone: { glyph: '?', word: '無分頁', tone: 'error' },
   running: { glyph: '↠', word: '外派中', tone: 'busy' },
+  doing: { glyph: TODO_GLYPHS.doing, word: '總指揮', tone: 'busy' },
   queued: { glyph: '▷', word: '排隊中', tone: 'text3' },
   interrupted: { glyph: '⊘', word: '中斷', tone: 'error' },
 }
@@ -1577,6 +1583,7 @@ export const register: Register = on => {
     }
     if ((tab === 'task' || tab === 'todo') && focus.taskBoard) {
       const model = focus.taskBoard
+      const execution = model.execution
       const buckets = panelBuckets()
       // The remembered selection is drawn only while the pane has the keys; autoFocus still follows it so the ring comes back to the same row.
       const lit = (selected: boolean) => selected && e.props.isFocused
@@ -1615,14 +1622,15 @@ export const register: Register = on => {
         <Button key={key} label="" plain autoFocus={chosen ? true : undefined} onPress={onPress} />,
       ]
       const segments = (key: string, parts: BarPart[]) => parts.map(([value, color], i) => <Text key={`${key}:${i}`} color={color}>{value}</Text>)
-      const cards = taskCards()
+      const cards = execution ? [...buckets.runs, ...execution.doing] : buckets.runs
       // Header, blank, tabs and their rule, blank above; below the window the ↓ row, the strip and the two key rows.
       const room = Math.max(0, bodyRows - 5 - (1 + stripRows + 2))
       type Block = { rows: number; draw: () => unknown; select?: string; buttons?: { key: string; press: () => void }[]; seen?: () => void; extent?: number; counted?: boolean }
       const blocks: Block[] = []
       const put = (rows: number, draw: () => unknown, extra: Omit<Block, 'rows' | 'draw'> = {}) => blocks.push({ rows, draw, ...extra })
       const failing = staleMinutes()
-      const clock = failing !== null ? (failing >= 1 ? `~ 資料 ${failing} 分前` : '更新失敗') : model.freshness?.stale ? `~ 資料 ${Math.max(0, Math.floor((model.freshness?.observedAgoMs ?? 0) / 60000))} 分前` : `更新 ${new Date(model.now).toTimeString().slice(0, 5)}`
+      const updated = failing !== null ? (failing >= 1 ? `~ 資料 ${failing} 分前` : '更新失敗') : model.freshness?.stale ? `~ 資料 ${Math.max(0, Math.floor((model.freshness?.observedAgoMs ?? 0) / 60000))} 分前` : `更新 ${new Date(model.now).toTimeString().slice(0, 5)}`
+      const clock = execution && model.revision !== undefined ? `版本 ${model.revision} · ${updated}` : updated
       const pill = cut((model.name.split(/[｜|│]/)[0] ?? '').trim(), Math.max(1, cols - width(clock) - 6))
       const header = <Box key="task-header" flexDirection="row" height={1} width={cols} flexShrink={0}>
         <Text color={PILL}>▐</Text>
@@ -1706,7 +1714,7 @@ export const register: Register = on => {
         })
       }
       const pickTaskCard = (key: string) => () => { taskSel = key; $.ui.invalidate('ui.render') }
-      const primaryRow = buckets.attention[0]
+      const primaryRow = (execution && tab === 'task' ? buckets.attention.find(row => row.key === taskSel) : undefined) ?? buckets.attention[0]
       // These rows stand for a session's tab: a menu, a permission prompt, or a pane the console cannot read.
       const sessionRow = (row?: Attention) => !!row && (row.kind === 'waiting' || row.kind === 'permission' || row.kind === 'anomaly')
       const pressShow = () => {
@@ -1717,12 +1725,13 @@ export const register: Register = on => {
         else if (sessionRow(primaryRow)) $.ui.toast(`找不到「${primaryRow.name}」的 session，沒有動作`)
         else void showPending($, buckets.attention)
       }
+      const canDefer = sessionRow(primaryRow) && (!execution || (primaryRow?.key === focus.current && !!focus.queue?.length))
       const pressLater = () => void act($, ['focus-later'])
       const hotkeys = <Box key="task-hotkeys" height={0} overflow="hidden" flexShrink={0}>
         <Button key="hotkey:density" hotkey="d" label="" plain onPress={() => toggle('dense')} />
         <Button key="hotkey:legend" hotkey="l" label="" plain onPress={() => toggle('legend')} />
         {!!primaryRow && <Button key="hotkey:show" hotkey="9" label="" plain onPress={pressShow} />}
-        {sessionRow(primaryRow) && <Button key="hotkey:later" hotkey="8" label="" plain onPress={pressLater} />}
+        {canDefer && <Button key="hotkey:later" hotkey="8" label="" plain onPress={pressLater} />}
       </Box>
       const keyRows = (second: unknown) => <Box key="task-keys" flexDirection="column" height={2} width={cols} flexShrink={0}>
         <Box key="task-keys-1" flexDirection="row" height={1} width={cols}>
@@ -1778,7 +1787,7 @@ export const register: Register = on => {
         const to = windowEnd(heights, top, avail)
         for (const block of blocks.slice(from, to)) block.seen?.()
         // An anomaly row is a still mark: it takes no animation slot, so it is not among the keys the clock watches.
-        for (const row of buckets.attention) if (row.kind !== 'anomaly') visibleTasks.push({ key: row.key } as PanelCard)
+        if (!execution) for (const row of buckets.attention) if (row.kind !== 'anomaly') visibleTasks.push(row)
         taskWindow = { heights, avail, span, target }
         if (follow) userScrolled = false
         follow = false
@@ -2037,42 +2046,69 @@ export const register: Register = on => {
       const sourceProblems = model.problems.length - 2 * (model.runAlerts?.length ?? 0)
       model.problems.slice(0, Math.max(0, sourceProblems)).forEach((problem, i) => put(1, () => text(`task-problem:${i}`, problem, BOARD_THEME.error), { seen: () => remember('?', '歸屬不明／資料問題') }))
       if (model.notice) put(1, () => text('task-notice', `? 歸屬不明：${model.notice}`, BOARD_THEME.error))
-      const pendingCounts = PENDING_GROUPS.flatMap(([group, label]) => { const n = buckets.attention.filter(row => (row.group ?? 'answer') === group).length; return n ? [[label, n] as const] : [] })
+      const groups = PENDING_GROUPS.flatMap(([group, label]) => { const n = buckets.attention.filter(row => (row.group ?? 'answer') === group).length; return n ? [[label, n] as const] : [] })
+      const pendingLabel = execution ? '等你處理' : '待決'
+      const compact = execution && width(`╭ ⋄ ${pendingLabel} · ${groups.map(([label, n]) => `${label} ${n}`).join(' · ')} ╮`) > cols
+      const pendingCounts = compact ? [['共', buckets.attention.length] as const] : groups
       const pendingTitle = pendingCounts.map(([label, n]) => `${label} ${n}`).join(' · ')
-      if (buckets.attention.length) put(2 + buckets.attention.length, () => <Box key="task-pending-frame" flexDirection="column" flexShrink={0}>
-        <Box key="task-pending" flexDirection="row" height={1} width={cols} flexShrink={0}>
+      if (execution && !buckets.attention.length) put(1, () => text('task-pending', '⋄ 等你處理 · 目前沒有', BOARD_THEME.text3))
+      if (buckets.attention.length) {
+        const heading = <Box key="task-pending" flexDirection="row" height={1} width={cols} flexShrink={0}>
           {quiet('corner', '╭ ')}
           <Text color={BOARD_THEME.ornament}>⋄</Text>
-          {quiet('label', ' 待決 · ')}
+          {quiet('label', ` ${pendingLabel} · `)}
           {pendingCounts.flatMap(([label, n], i) => [
             ...(i ? [quiet(`sep:${label}`, ' · ')] : []),
             quiet(`group:${label}`, `${label} `),
             count(`n:${label}`, n),
           ])}
-          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - width(`╭ ⋄ 待決 · ${pendingTitle} `) - 1))}╮`)}
+          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - width(`╭ ⋄ ${pendingLabel} · ${pendingTitle} `) - 1))}╮`)}
         </Box>
-        {buckets.attention.map((row, i) => {
+        const pendingRow = (row: Attention, i: number) => {
           const icon = row.kind === 'accept' ? { glyph: CARD_STATE.review!.glyph, color: BOARD_THEME.self }
             : row.kind === 'anomaly' ? statusIcon('session 異常，需手動排程', 0, { animated: false })
             : iconFor(row.kind === 'permission' ? '等待授權' : '等待回應', row.key)
-          return <Box key={`task-pending-row:${i}`} flexDirection="row" height={1} width={cols} flexShrink={0}>
+          const selected = execution && taskSel === row.key
+          return <Box key={`task-pending-row:${i}`} flexDirection="row" height={1} width={cols} flexShrink={0} backgroundColor={lit(!!selected) ? BOARD_THEME.SEL : undefined}>
             {quiet('edge', '│')}
             <Text color={icon.color}>{`${icon.glyph} `}</Text>
             <Box key={`task-pending-name:${i}`} width={Math.max(0, cols - 4)} height={1} flexShrink={0}><Text color={BOARD_THEME.text1} wrap="truncate-end">{cut(row.name, Math.max(1, cols - 4))}</Text></Box>
             {quiet('edge-end', '│')}
+            {execution && <Button key={`name:${row.key}`} label="" plain autoFocus={selected || undefined} onPress={pickTaskCard(row.key)} />}
           </Box>
-        })}
-        <Box key="task-pending-end" flexDirection="row" height={1} width={cols} flexShrink={0}>
+        }
+        const actions = <Box key="task-pending-end" flexDirection="row" height={1} width={cols} flexShrink={0}>
           {quiet('corner', '╰ ')}
           <Button key="pending-show" label="看問題 9" plain onPress={pressShow} />
-          {sessionRow(primaryRow) && quiet('sep', '  ·  ')}
-          {sessionRow(primaryRow) && <Button key="pending-later" label="先放後面 8" plain onPress={pressLater} />}
-          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - 2 - width('看問題 9') - (sessionRow(primaryRow) ? width('  ·  先放後面 8') : 0) - 2))}╯`)}
+          {canDefer && quiet('sep', '  ·  ')}
+          {canDefer && <Button key="pending-later" label="先放後面 8" plain onPress={pressLater} />}
+          {quiet('rule', ` ${'─'.repeat(Math.max(0, cols - 2 - width('看問題 9') - (canDefer ? width('  ·  先放後面 8') : 0) - 2))}╯`)}
         </Box>
-      </Box>, { seen: () => { remember('⊛', '待授權'); remember('◊', '待回答'); if (buckets.attention.some(row => row.kind === 'accept')) remember('⍚', '待驗收'); if (buckets.attention.some(row => row.kind === 'anomaly')) remember('!', '異常') } })
-      put(2, () => sectionHeader('外派'))
-      buckets.runs.forEach(cardBlock)
-      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...(buckets.attention.length ? ['pending-show', ...(sessionRow(primaryRow) ? ['pending-later'] : [])] : []), ...cards.map(card => `name:${card.key}`), ...commanderKeys, 'density', 'legend', 'presence']
+        if (execution) {
+          put(1, () => heading)
+          buckets.attention.forEach((row, i) => put(1, () => pendingRow(row, i), {
+            select: row.key, counted: true,
+            buttons: [{ key: `name:${row.key}`, press: pickTaskCard(row.key) }],
+            seen: () => { if (row.kind !== 'anomaly') visibleTasks.push(row) },
+          }))
+          put(1, () => actions, { buttons: [{ key: 'pending-show', press: pressShow }, ...(canDefer ? [{ key: 'pending-later', press: pressLater }] : [])] })
+        } else put(2 + buckets.attention.length, () => <Box key="task-pending-frame" flexDirection="column" flexShrink={0}>
+          {heading}
+          {buckets.attention.map(pendingRow)}
+          {actions}
+        </Box>, { seen: () => { remember('⊛', '待授權'); remember('◊', '待回答'); if (buckets.attention.some(row => row.kind === 'accept')) remember('⍚', '待驗收'); if (buckets.attention.some(row => row.kind === 'anomaly')) remember('!', '異常') } })
+      }
+      put(2, () => sectionHeader(execution ? '執行順序' : '外派'))
+      cards.forEach(cardBlock)
+      if (execution) {
+        const { preview, total, note } = execution
+        if (!cards.length) put(1, () => text('task-no-runs', '目前沒有執行中的工作', BOARD_THEME.text3))
+        put(1, () => text('task-preview-title', `${note || '分組清單'}｜非執行承諾`, BOARD_THEME.text2))
+        preview.forEach((name, i) => put(1, () => text(`task-preview:${i}`, ` ${TODO_GLYPHS.queued} ${name}`), { counted: true }))
+        put(1, () => text('task-preview-more', `預覽 ${preview.length}/${total} · g 待辦看完整清單`, BOARD_THEME.text3))
+      }
+      const pendingKeys = execution ? buckets.attention.map(row => `name:${row.key}`) : []
+      ring = [...TASK_TABS.map(item => `tab:${item.id}`), ...pendingKeys, ...(buckets.attention.length ? ['pending-show', ...(canDefer ? ['pending-later'] : [])] : []), ...cards.map(card => `name:${card.key}`), ...commanderKeys, 'density', 'legend', 'presence']
       pinMovedSelection()
       return shell(taskSel)
     }

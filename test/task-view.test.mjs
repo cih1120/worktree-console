@@ -450,7 +450,7 @@ test("待決分三組：要回答、要驗收（Hannah 驗收的）、要看一�
     group("wait", "waiting", { order: 2, title: "帳戶" }), leaf("h1", "wait", "waiting", { title: "搬家帳戶", waitingOn: "等 Hannah 登入看狀態" }),
   ], {
     lines: [],
-    reports: [{ id: "r1", itemId: "p1", evidence: ["/n/lines/page/report-1.md"] }, { id: "r2", itemId: "p2", evidence: ["/n/lines/page/report-2.md"], summary: "第二版做完" }, { id: "r3", itemId: "s1", evidence: ["/n/scout.md"] }],
+    reports: [{ id: "r1", itemId: "p1", attemptId: "a-p1", specRevision: 1, evidence: ["/n/lines/page/report-1.md"] }, { id: "r2", itemId: "p2", attemptId: "a-p2", specRevision: 1, evidence: ["/n/lines/page/report-2.md"], summary: "第二版做完" }, { id: "r3", itemId: "s1", attemptId: "a-s1", specRevision: 1, evidence: ["/n/scout.md"] }],
     questions: [{ id: "q1", status: "open", subject: "修改報工紀錄", text: "先用墊片上線還是前端延後？", situation: "前端 12-14、後端 12-15", options: ["先用墊片上線", "前端延後"], consequences: ["照日期上", "晚一天"], recommendation: "先用墊片上線", ifUnanswered: "照建議做" }],
   });
   const menu = { handle: "m", paneKey: "m", cwd: "/w/m", branch: "zoom-1127", status: { kind: "waiting", raw: "", menu: [{ question: "要哪一版？" }] }, agent: { sessionId: "s-m", stateStartedAt: 0 } };
@@ -472,6 +472,41 @@ test("列格式規則擋下壞列：第一格不是動作、沒有對象、有�
   assert.match(rowProblems("要選｜").join(), /第二格/);
   assert.match(rowProblems("要選｜前端早於後端一天怎麼辦（74e77870）").join(), /內部編號「74e77870」/);
   assert.match(rowProblems("要驗收｜a\nb").join(), /換行/);
+});
+
+test("執行順序補上總指揮自己做的子項，外派中、未確認及中斷的工作不重複列", () => {
+  const state = reduced([
+    group("page", "doing", { title: "訂單頁" }),
+    leaf("own", "page", "doing", { title: "確認欄位", nextAction: "比對交期" }),
+    leaf("active", "page", "doing"), leaf("missing", "page", "doing"), leaf("paused", "page", "doing"),
+  ], {
+    lines: [], questions: [],
+    runs: ["running", "unknown", "interrupted"].map((status, i) => ({
+      id: `r${i}`, status, itemId: ["active", "missing", "paused"][i], executor: { host: "dispatch", id: "worker" },
+    })),
+  });
+  const model = bucketsOf(state);
+  assert.deepEqual(model.buckets.runs.map((run) => run.state), ["running", "lost", "interrupted"]);
+  assert.deepEqual(model.execution.doing.map((card) => [card.name, card.detail]), [["訂單頁：確認欄位", "比對交期"]]);
+  assert.equal(taskBoardModel(fixture()).execution, undefined);
+});
+
+test("工作線只預覽分組清單前三筆，保留總數、繼承線名，略過停泊、過期與等人的項目", () => {
+  const state = reduced([
+    group("second", "queued", { title: "驗證", order: 2 }),
+    leaf("late", "second", "queued", { dueAt: "2026-10-06T00:00:00Z" }),
+    leaf("第四項", "second", "queued", { order: 2 }),
+    leaf("第三項", "second", "queued", { order: 1 }),
+    group("first", "queued", { title: "頁面", order: 1, lineId: "L" }),
+    leaf("先放著", "first", "parked"), leaf("待確認", "first", "queued", { nextAction: "等 Hannah 回覆" }),
+    leaf("第二項", "first", "queued", { order: 2, lineId: null }),
+    leaf("第一項", "first", "queued", { order: 1 }),
+  ], { lines: [{ id: "L", label: "訂單頁" }], runs: [], questions: [] });
+  const { buckets, execution } = bucketsOf(state);
+  assert.match(buckets.attention[0].name, /待確認/);
+  assert.deepEqual(execution.preview, ["訂單頁：第一項", "頁面：第二項", "驗證：第三項"]);
+  assert.equal(execution.total, 4);
+  assert.match(execution.note, /跨組先後未確認/);
 });
 
 test("完整狀態有 lines 與 run 時：外派照列，待決只列題目；線不再是區段", () => {
