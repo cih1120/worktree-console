@@ -176,7 +176,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
       key: `doing:${item.id}`, name: named(item), state: "doing", detail: say(item.nextActionFull ?? item.nextAction ?? ""), at: null,
     }));
     const pending = pendingForHannah(folder.state, { now, say });
-    const { queued, note } = queuePreview(folder.state, { now, glance: pending.glance, leaves: own });
+    const { queued, note, label, planned, hasPlan } = queuePreview(folder.state, { now, glance: pending.glance, leaves: own });
     // Rails grow by one column group per depth, so a grandchild keeps its parent's trunk instead of restarting at ├─.
     function addItem(section, item, rails = "", continuation = "") {
       const at = changedAt(item);
@@ -198,8 +198,9 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
       addItem(section, item);
     }
     const acceptableFor = acceptableIndex(folder.state);
+    const positions = new Map(hasPlan ? queued.map(item => [item.id, label(item, titleText)]) : []);
     const todoOf = item => ({
-      id: item.id, title: titleText(item), status: item.status, tone: treeStatus(item), stars: unreadOf(item),
+      id: item.id, title: positions.get(item.id) ?? titleText(item), status: item.status, tone: treeStatus(item), stars: unreadOf(item),
       progress: item.progress ? { done: item.progress.done, total: item.progress.total } : null, at: changedAt(item),
       blockers: (item.blockedBy ?? []).map(id => itemById.get(id)).filter(blocker => blocker && !["done", "cancelled"].includes(blocker.status))
         .map(blocker => (blocker.parentId ?? blocker.id) === (item.parentId ?? item.id) || !itemById.get(blocker.parentId) ? blocker.title : `${itemById.get(blocker.parentId).title}/${blocker.title}`),
@@ -241,7 +242,7 @@ export function taskBoardModel({ folder, reports = [], unackedPaths = [], sessio
       !(run.hostIds?.ownerPane && run.hostIds.pane && run.hostIds.pane !== run.hostIds.ownerPane && sessionHandles.has(run.hostIds.pane))).length;
     return {
       key: physical(folder.dir), taskId: view.taskId, revision: view.revision,
-      execution: { doing, preview: queued.slice(0, 3).map(named), total: queued.length, note },
+      execution: { doing, planned, parallel: list(folder.state.runs).filter(run => run?.status === "running").length, preview: queued.slice(0, 3).map(item => label(item, named)), total: queued.length, note },
       commander, name: view.title, todos: view.tree.map(todoOf), buckets, timelineRows: safeTimelineRows(folder.state, view.timeline),
       pending: buckets.attention.filter((row) => row.group === "answer").map((row) => row.name), unacked: view.reports.filter(report => report.unread).length,
       orphanReports: [], workers: countedSessions.length + independentWorkers,

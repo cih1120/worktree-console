@@ -37,7 +37,7 @@ type Attention = { key: string; kind: 'permission' | 'waiting' | 'question' | 'a
 type Buckets = { attention: Attention[]; runs: PanelCard[] }
 type TaskBoard = {
   buckets?: Buckets
-  execution?: { doing: PanelCard[]; preview: string[]; total: number; note: string }
+  execution?: { doing: PanelCard[]; preview: string[]; total: number; note: string; planned?: number; parallel?: number }
   timelineRows?: { id: string; time: string; text: string }[]
   key?: string
   commander?: { label: string | null; sessionId: string | null; offline: boolean }
@@ -2101,9 +2101,10 @@ export const register: Register = on => {
       put(2, () => sectionHeader(execution ? '執行順序' : '外派'))
       cards.forEach(cardBlock)
       if (execution) {
-        const { preview, total, note } = execution
+        const { preview, total, note, planned, parallel } = execution
         if (!cards.length) put(1, () => text('task-no-runs', '目前沒有執行中的工作', BOARD_THEME.text3))
-        put(1, () => text('task-preview-title', `${note || '分組清單'}｜非執行承諾`, BOARD_THEME.text2))
+        if (parallel && parallel > 1) put(1, () => text('task-parallel', `外派並行 ${parallel} 項`, BOARD_THEME.text2))
+        put(1, () => text('task-preview-title', planned ? note : `${note || '分組清單'}｜非執行承諾`, BOARD_THEME.text2))
         preview.forEach((name, i) => put(1, () => text(`task-preview:${i}`, ` ${TODO_GLYPHS.queued} ${name}`), { counted: true }))
         put(1, () => text('task-preview-more', `預覽 ${preview.length}/${total} · g 待辦看完整清單`, BOARD_THEME.text3))
       }

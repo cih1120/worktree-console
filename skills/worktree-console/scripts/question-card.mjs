@@ -3,7 +3,7 @@
 // question this file calls incomplete, and the tests reject a row it calls broken. Ids stay out of her view.
 import { activeRun } from "./task-runs.mjs";
 import { currentReport } from "./task-completion.mjs";
-import { namedItem } from "./task-fork-lines.mjs";
+import { namedItem, waitsOnHannah } from "./task-fork-lines.mjs";
 
 /** What a question must carry so it reads alone, after any number of commander handoffs (2026-11-28 Hannah). */
 export const CARD_FIELDS = Object.freeze([
@@ -128,7 +128,6 @@ export function rowProblems(row) {
 
 const CLOSED = new Set(["done", "cancelled"]);
 // A leaf whose waiting text names Hannah; parked leaves were put aside on purpose and are not pending.
-const WAITS_ON_HER = /等\s*(Hannah|你|她)|Hannah\s*(驗|看|決定|確認|回)/;
 export const age = (stamp, now) => {
   const then = Date.parse(stamp);
   if (!Number.isFinite(then)) return "";
@@ -160,6 +159,15 @@ function acceptRows(waiting, { items, reports, title, named, say, now }) {
     if (!bundles.has(root)) bundles.set(root, []);
     bundles.get(root).push(item);
   }
+  const previous = new Map();
+  const seenCurrent = new Set();
+  for (const report of reports.values()) {
+    const item = items.get(report.itemId);
+    if (!item?.review || seenCurrent.has(item.id)) continue;
+    if (item.review.reportId === report.id) seenCurrent.add(item.id);
+    else if (currentReport(item, report) && report.outcome === "success" && report.acceptance?.status !== "withdrawn")
+      previous.set(item.id, report);
+  }
   return [...bundles.values()].map((members) => {
     members.sort((a, b) => requested(a).localeCompare(requested(b)));
     const newest = members.at(-1);
@@ -171,11 +179,13 @@ function acceptRows(waiting, { items, reports, title, named, say, now }) {
     const group = together.every((item) => item.parentId && item.parentId === newest.parentId) && together.length > 1 ? items.get(newest.parentId) : null;
     const name = group ? title(group) : named(newest);
     const summary = say(report.summaryFull ?? report.summary ?? "");
+    const prior = previous.get(newest.id);
+    const comparison = prior ? `上次：${say(prior.summaryFull ?? prior.summary ?? "未附摘要")}｜本次：${summary || "差異待核對"}` : "";
     const waited = age(members[0].review?.requestedAt, now);
     const extra = [together.length > 1 && `${together.length} 項一起驗`, replaced.length && `新版取代舊版 ${replaced.length} 份`].filter(Boolean).join("、");
-    return { key: `accept:${newest.id}`, kind: "accept", id: newest.id, item: newest, items: together, replaced, report, evidence,
-      row: pendingRow("要驗收", name, summary, extra, waited ? `等了 ${waited}` : ""),
-      card: [`【要你驗收】${name}`, ...(summary ? [`結果：${summary}`] : []), evidence ? `看：${evidence}` : "看：（沒有登記報告）",
+    return { key: `accept:${newest.id}`, kind: "accept", id: newest.id, item: newest, items: together, replaced, report, evidence, comparison,
+      row: pendingRow("要驗收", name, comparison || summary, extra, waited ? `等了 ${waited}` : ""),
+      card: [`【要你驗收】${name}`, ...(comparison ? [comparison] : summary ? [`結果：${summary}`] : []), evidence ? `看：${evidence}` : "看：（沒有登記報告）",
         ...(together.length > 1 ? [`一起驗：${together.map((item) => `${title(item)}${evidenceOf(item)[0] && evidenceOf(item)[0] !== evidence ? `（看 ${evidenceOf(item)[0]}）` : ""}`).join("、")}`] : []), ...(replaced.length ? [`舊版（已被這份取代）：${replaced.length} 份`] : []), ...(waited ? [`等了 ${waited}`] : [])] };
   }).sort((a, b) => requested(a.items[0]).localeCompare(requested(b.items[0])));
 }
@@ -208,7 +218,7 @@ export function pendingForHannah(source, { now = Date.now(), say: named0 = (text
       && !active.has(item.id);
   });
   const accept = acceptRows(reviewing, { items, reports, title, named, say, now });
-  const glance = leaves.filter((item) => ["blocked", "waiting", "queued"].includes(item.status) && WAITS_ON_HER.test(`${next(item)} ${item.waitingOnFull ?? item.waitingOn ?? ""}`))
+  const glance = leaves.filter((item) => waitsOnHannah(item, next(item)))
     .map((item) => {
       const why = say(item.waitingOnFull ?? item.waitingOn ?? "") || next(item);
       return { key: `glance:${item.id}`, kind: "glance", id: item.id, item, row: pendingRow("要看一眼", named(item), why), card: [`【要你看一眼】${named(item)}`, `卡在：${why}`] };

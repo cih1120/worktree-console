@@ -1,4 +1,4 @@
-import { fail, readTask } from "./task-store.mjs";
+import { fail, readTask, readSmallFile } from "./task-store.mjs";
 import { readCommanderScope, taskIdentity } from "./commander-scope.mjs";
 import { expandCodes, nameTableFor } from "./task-names.mjs";
 import { handoffFolder } from "../../../hooks/handoff-rolling.mjs";
@@ -6,7 +6,7 @@ import { age, pendingForHannah, statusCounts, withoutIds } from "./question-card
 import { currentReport } from "./task-completion.mjs";
 import { effectiveLineId, namedItem, ordered, queuePreview } from "./task-fork-lines.mjs";
 import { activeRun } from "./task-runs.mjs";
-import { briefView, handoffDoc, unconfirmedLines } from "./task-handoff-doc.mjs";
+import { briefView, checkHandoffDoc, handoffDoc, unconfirmedLines } from "./task-handoff-doc.mjs";
 
 // The 「狀況」 view Hannah reads without scrolling back: one fixed template, printed by the tool, pasted as is, under a
 // heading of the same shape every time so she can spot it in a long conversation.
@@ -26,7 +26,7 @@ export function obsidianLink(file, notes) {
   return `[${full.split("/").slice(-2).join("/")}](obsidian://open?path=${encodeURIComponent(full)})`;
 }
 
-function context(state, { notes, now, names, ids = false }) {
+function context(state, { notes, now, names, ids = false, expand = false }) {
   const items = new Map(state.items.map((item) => [item.id, item]));
   const lines = new Map((state.lines ?? []).map((line) => [line.id, line]));
   const reports = new Map((state.reports ?? []).map((report) => [report.id, report]));
@@ -40,10 +40,10 @@ function context(state, { notes, now, names, ids = false }) {
   const link = (file) => obsidianLink(file, notes);
   const tag = (id) => (ids && id ? `（${short(id)}）` : "");
   const pending = pendingForHannah(state, { now, say });
-  return { items, lines, reports, say, next, title, named, leaves, link, now, lineName, tag, pending };
+  return { items, lines, reports, say, next, title, named, leaves, link, now, lineName, tag, pending, expand };
 }
 
-function sections(state, c, { leaves = c.leaves, questions = (state.questions ?? []).filter((q) => q.status === "open"), runs = state.runs ?? [], queue } = {}) {
+function sections(state, c, { leaves = c.leaves, questions = (state.questions ?? []).filter((q) => q.status === "open"), runs = state.runs ?? [], queue, scope } = {}) {
   const { now, say, next, named, link, items, tag } = c;
   const out = [];
   const leafIds = new Set(leaves.map((item) => item.id));
@@ -65,9 +65,10 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
   }
   if (accept.length) {
     out.push("", `*要你驗收（${accept.length}）*`, "在對話說「驗收 <編號或名稱>」（可一次多個），總指揮替你記；面板不用按。", "");
-    for (const { item, items: together, replaced, report, evidence, card } of accept) {
+    for (const { item, items: together, replaced, report, evidence, card, comparison } of accept) {
       const parts = [card[0].replace("【要你驗收】", "")];
-      if (report.summaryFull ?? report.summary) parts.push(`結果：${say(report.summaryFull ?? report.summary)}`);
+      if (comparison) parts.push(comparison);
+      else if (report.summaryFull ?? report.summary) parts.push(`結果：${say(report.summaryFull ?? report.summary)}`);
       parts.push(evidence ? `看：${link(evidence)}` : "看：（沒有登記報告）");
       if (next(item) && next(item) !== "核對完成證據") parts.push(`下一步：${next(item)}`);
       const own = (entry) => c.reports.get(entry.review?.reportId)?.evidence?.[0];
@@ -83,12 +84,23 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
   }
   if (!number) out.push("沒有。");
   out.push("");
+  if (c.expand) {
+    const answered = (state.questions ?? []).filter(q => q.status === "answered" && (!scope || q.affectedItemIds?.some(id => scope.has(id))));
+    if (answered.length) {
+      out.push("**歷史答覆（不代表授權）**");
+      for (const q of answered) {
+        const work = (q.affectedItemIds ?? []).filter(id => items.has(id) && (!scope || scope.has(id))).map(id => named(items.get(id)));
+        out.push(`- ${work.join("、") || "未綁工作"}｜${say(q.text)}｜${say(q.answer)}${tag(q.id)}`);
+      }
+      out.push("");
+    }
+  }
   const waiting = glance.map((entry) => entry.item);
   const hers = accept.flatMap((entry) => [...entry.items, ...entry.replaced]);
 
   const running = runs.filter((run) => run.status === "running");
   const doing = leaves.filter((item) => item.status === "doing" && !runs.some((run) => run.itemId === item.id && activeRun(run)));
-  out.push(`**在跑（${running.length + doing.length}）**`);
+  out.push(`**在跑（${running.length + doing.length}）**${running.length > 1 ? "｜外派並行" : ""}`);
   for (const run of running) {
     const item = items.get(run.itemId);
     const executor = run.executor ? `${run.executor.host}:${run.executor.id}` : "";
@@ -119,10 +131,11 @@ function sections(state, c, { leaves = c.leaves, questions = (state.questions ??
     out.push("");
   }
 
-  const { queued, parked, note } = queue ?? queuePreview(state, { leaves, now, glance });
-  out.push(`**排隊（${queued.length}）**${queued.length > QUEUE_SHOWN ? `｜只列前 ${QUEUE_SHOWN} 項` : ""}`);
+  const { queued, parked, note, label, planned } = queue ?? queuePreview(state, { leaves, now, glance });
+  const limit = c.expand ? queued.length : planned ? 3 : QUEUE_SHOWN;
+  out.push(`**排隊（${queued.length}）**${queued.length > limit ? `｜只列前 ${limit} 項` : ""}`);
   if (note) out.push(note);
-  for (const item of queued.slice(0, QUEUE_SHOWN)) out.push(`- ${named(item)}｜${next(item)}${tag(item.id)}`);
+  for (const item of queued.slice(0, limit)) out.push(`- ${label(item, named)}｜${next(item)}${tag(item.id)}`);
   if (!queued.length) out.push("沒有。");
   if (parked.length) {
     out.push("", `**暫放（${parked.length}）**`);
@@ -148,8 +161,8 @@ function alerts(state) {
 }
 
 /** The whole task's 「狀況」. */
-export function statusView(state, { notes, now = Date.now(), names = new Map(), ids = false }) {
-  const c = context(state, { notes, now, names, ids });
+export function statusView(state, { notes, now = Date.now(), names = new Map(), ids = false, expand = false }) {
+  const c = context(state, { notes, now, names, ids, expand });
   return [`# 📍 狀況｜${state.title}｜${clock(now)}`, needsLine(state, c), `版次 ${state.revision}`, "", ...sections(state, c), "", alerts(state)].join("\n");
 }
 
@@ -180,8 +193,8 @@ function resolveLine(state, query, items) {
 }
 
 /** One line's 「狀況」: what it is, its worker, run, newest report, what waits on Hannah, next step and where to look. */
-export function lineView(state, query, { notes, now = Date.now(), names = new Map(), receipts = [], ids: withIds = false }) {
-  const c = context(state, { notes, now, names, ids: withIds });
+export function lineView(state, query, { notes, now = Date.now(), names = new Map(), receipts = [], ids: withIds = false, expand = false }) {
+  const c = context(state, { notes, now, names, ids: withIds, expand });
   const found = resolveLine(state, query, c.items);
   if (!found) return null;
   const { registered, name, ids } = found;
@@ -201,7 +214,7 @@ export function lineView(state, query, { notes, now = Date.now(), names = new Ma
   const pane = receipt?.handle;
   const queue = queuePreview(state, { leaves: open, now, glance: c.pending.glance });
   const first = ordered(c.items, open)
-    .find((item) => ["doing", "review", "blocked", "waiting"].includes(item.status)) ?? queue.queued[0];
+    .find((item) => ["doing", "review", "blocked", "waiting"].includes(item.status)) ?? queue.next;
   let next = open.length ? "沒有可排的下一步" : "沒有未完成的項目";
   if (first) next = `${c.title(first)}｜${c.next(first)}`;
   if (unconfirmed.length) next = c.say(unconfirmed[0].nextAction) || "核對外派結果";
@@ -219,7 +232,7 @@ export function lineView(state, query, { notes, now = Date.now(), names = new Ma
     `- 去哪看：${[report?.evidence?.[0] && c.link(report.evidence[0]), registered?.worktree && `worktree ${registered.worktree}`, receipt?.worktree && receipt.worktree !== registered?.worktree && `worktree ${receipt.worktree}`, `筆記 ${c.link(`lines/${name}`)}`].filter(Boolean).join("｜")}`,
     "",
   ];
-  return [...head, ...sections(state, c, { leaves: open, questions, runs, queue })].join("\n");
+  return [...head, ...sections(state, c, { leaves: open, questions, runs, queue, scope: ids })].join("\n");
 }
 
 function notesOf(root) {
@@ -243,7 +256,11 @@ export const STATUS_COMMANDS = Object.freeze({
   // Read only: never collects run results or settles claims, so asking for the view changes nothing.
   async status({ root, values }) {
     const state = readTask(root);
-    const options = { notes: notesOf(root), names: nameTableFor(root), ids: !!values.ids };
+    const options = { now: Date.now(), notes: notesOf(root), names: nameTableFor(root), ids: !!values.ids, expand: !!values.expand };
+    if (values.handoff) {
+      const document = readSmallFile(values.handoff)?.toString("utf8");
+      console.log(checkHandoffDoc(state, { ...options, document }).join("\n"));
+    }
     if (!values.line) { console.log(statusView(state, options)); return 0; }
     let receipts = [];
     try { receipts = readCommanderScope().receipts.filter((entry) => taskIdentity(entry.task) === taskIdentity(root)); } catch {}

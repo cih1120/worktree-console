@@ -3,7 +3,7 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
 每個寫入指令印一行 JSON；結束碼 2 表示已提交但產生畫面失敗，不要重試。完整說明：skills/task-writing/SKILL.md。
 
 讀取
-  status [--line <線名或 id>] [--ids]（給 Hannah 的固定「狀況」範本，唯讀，原樣貼出；--ids 給總指揮自己看編號）
+  status [--line <線名或 id>] [--ids] [--expand] [--handoff <交接檔>] 列出完整排隊及歷史答覆用 --expand，唯讀核對舊版用 --handoff（給 Hannah 的固定「狀況」範本，唯讀，原樣貼出；--ids 給總指揮自己看編號）
   handoff-doc（交接照抄用：題目卡、policy 的不做、在途外派；唯讀）| brief [--since <ISO 時間>]（主動回報範本，預設最近一小時；唯讀）
   read | validate | digest [--section <名稱>] | snapshot | reconcile | notes-sync | outward list
   sweep [--class <類別>]（列出過時項目、不完整或過時的題目與處置指令，只讀）
@@ -31,7 +31,7 @@ export const TASK_HELP = `用法：console.mjs task <指令> [選項] [--dir <�
   question ask --subject <票名或事情名> --text <完整題目> --situation <現況> (--option <選項> --consequence <選了會怎樣>)… [--recommend <選項>] --if-unanswered <不回答的話> [--item <id>] [--source <出處>]
     （四項缺一就拒收；格式見 skills/task-writing/fork-writing.md「題目卡」）
   question answer --id <題> --answer <答案> | question withdraw --id <題> --reason <為什麼不問了>
-  decision record --text <決定> --source <出處> [--supersedes <id>]
+  decision record --text <決定> --source <出處> [--supersedes <id>] [--sequence <排隊子項 id> 可重複，依已確認順序填寫]
   authorization record --text <內容> --source <出處> [--expires <ISO 時間>] | authorization use|authorization revoke --id <id>
   --source-ref [<session>:]<last|last-N|~片段|訊息 uuid> 代替 --source（decision／authorization record、question ask、item add、run start）：
     從 transcript 抓 Hannah 原話或選單回答全文存進出處，輸出只回 "source":"前 40 字"；工具結果、通知、中控台轉送、子代理會被拒（SOURCE_NOT_HUMAN）

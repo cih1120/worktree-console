@@ -48,6 +48,13 @@ export function validateTaskState(state) {
     references(entry.supersedes, `${path}.supersedes`, name);
     if (Array.isArray(entry.supersedes) && entry.supersedes.includes(entry.id)) error(`${path}.supersedes`, "self_reference", "不可取代自己");
     references(entry.affectedItemIds, `${path}.affectedItemIds`, "items");
+    if (name === "decisions" && entry.sequence !== undefined) {
+      const steps = entry.sequence;
+      if (!Array.isArray(steps) || !steps.length || steps.length !== entry.affectedItemIds?.length ||
+          steps.some((step, i) => !step || step.id !== entry.affectedItemIds[i] || !step.attemptId || !Number.isInteger(step.specRevision)) ||
+          new Set(steps.map(step => step.id)).size !== steps.length)
+        error(`${path}.sequence`, "invalid_sequence", "排程須對應不重複的工作及版本");
+    }
     if (name === "authorizations") {
       string(entry.scope, `${path}.scope`);
       if (entry.status !== undefined) enumValue(entry.status, `${path}.status`, AUTHORIZATION_STATUSES);

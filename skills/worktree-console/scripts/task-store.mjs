@@ -229,3 +229,16 @@ export function withTaskLock(root, action, validate = validateTaskState) {
   const release = lock(root);
   try { return action(readTask(root, validate), (transaction) => commitLocked(root, { validate, ...transaction })); } finally { release(); }
 }
+
+export function readSmallFile(file) {
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 1024 * 1024) return;
+      const bytes = Buffer.alloc(stat.size + 1);
+      if (fs.readSync(fd, bytes) !== stat.size || fs.fstatSync(fd).mtimeMs !== stat.mtimeMs) return;
+      return bytes.subarray(0, stat.size);
+    } finally { fs.closeSync(fd); }
+  } catch { return undefined; }
+}

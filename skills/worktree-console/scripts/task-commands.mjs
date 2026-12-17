@@ -7,7 +7,7 @@ import { DIGEST_COMMANDS } from "./task-digest.mjs";
 import { OUTWARD_COMMANDS } from "./task-outward.mjs";
 import { RECONCILE_COMMANDS } from "./task-reconcile.mjs";
 import { ARCHIVE_COMMANDS, refuseArchivedAnswer } from "./task-archive.mjs";
-import { atomicWrite, writeIfChanged, taskPath, commitTask, commitTaskBatch, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
+import { atomicWrite, writeIfChanged, readSmallFile, taskPath, commitTask, commitTaskBatch, withTaskLock, readTask, checked, fail } from "./task-store.mjs";
 import { evaluateCompletion, propagateCompletion, currentReport, settleReports, superseded, isMechanicalVerifier } from "./task-completion.mjs";
 import { generateTaskViews } from "./task-generated.mjs";
 import { checkQueueOwner, sameIdentity, prepareHandoff, acceptHandoff, reconcileClaim, lapsedWorkerClaim } from "./task-claims.mjs";
@@ -142,6 +142,13 @@ function fitInput(command, data) {
 export const settledReports = (state) => state.reports.filter((report) => !report.ack && (report.history || superseded(state, report) || report.acceptance?.status !== "pending"
   || !currentReport(find(state, "items", report.itemId), report)));
 const operationsDigest = (operations = []) => createHash("sha256").update(JSON.stringify(canonical(operations))).digest("hex");
+function evidenceDigest(root, evidence) {
+  if (!Array.isArray(evidence) || evidence.length !== 1) return;
+  try {
+    const bytes = readSmallFile(taskPath(root, evidence[0]));
+    if (bytes?.length) return createHash("sha256").update(bytes).digest("hex");
+  } catch { return undefined; }
+}
 function typedOperation(root, state, command, data, now, actor, fault, submission, recovering = false, write = atomicWrite) {
   const input = fitInput(command, data);
   const result = applyTyped(root, state, command, input.data, now, actor, fault, submission, recovering, write);
@@ -199,9 +206,21 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       return { id: question.id, operations: results };
     }
     case "decision record": {
-      const { at, ...decision } = data;
+      const { at, sequence, ...decision } = data;
       keys(decision, ["id", "text", "sourceRef", "supersedes", "affectedItemIds"]);
-      return add(state, "decisions", { ...decision, id: data.id ?? randomUUID(), decidedAt: recordedAt(at, now), supersedes: data.supersedes ?? [], affectedItemIds: data.affectedItemIds ?? [] });
+      if (sequence !== undefined) {
+        if (data.affectedItemIds || !Array.isArray(sequence) || !sequence.length || new Set(sequence).size !== sequence.length)
+          fail("INVALID_COMMAND", "請按已確認的先後列出不重複的排隊子項，不可混用 --item");
+        const replaced = new Set([...state.decisions.flatMap(d => d.supersedes), ...(data.supersedes ?? [])]);
+        const previous = state.decisions.find(d => d.sequence && !replaced.has(d.id));
+        if (previous) fail("INVALID_COMMAND", `仍有現行順序，改序請明列 --supersedes ${previous.id}`);
+        decision.sequence = sequence.map(id => {
+          const item = find(state, "items", id);
+          if (item.kind !== "leaf" || item.status !== "queued") fail("INVALID_COMMAND", "只能排入排隊中的子項");
+          return { id, attemptId: item.attemptId, specRevision: item.specRevision };
+        });
+      }
+      return add(state, "decisions", { ...decision, id: data.id ?? randomUUID(), decidedAt: recordedAt(at, now), supersedes: data.supersedes ?? [], affectedItemIds: sequence ?? data.affectedItemIds ?? [] });
     }
     case "item add": {
       const { allowDuplicate, group, continues = [], ...row } = data ?? {};
@@ -321,6 +340,10 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       const submittedAt = durable?.submittedAt ?? now;
       if (!durable) checkSubmissionEvidence(root, data.evidence);
       const report = { id: data.reportId ?? durable?.report.id ?? randomUUID(), itemId: item.id, runId: run.id, attemptId: run.attemptId, specRevision: run.specRevision, outcome, ...(data.summary !== undefined ? { summary: data.summary } : {}), evidence: data.evidence, ack: false, acceptance: { status: "pending" }, history: !currentReport(item, run) };
+      if (outcome === "success" && review) {
+        const digest = legacy ? durable?.report.evidenceDigest : evidenceDigest(root, data.evidence);
+        if (typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)) report.evidenceDigest = digest;
+      }
       add(state, "reports", report);
       run.endedAt = submittedAt; run.status = "completed";
       delete run.nextAction;
@@ -335,8 +358,20 @@ function applyTyped(root, state, command, data, now, actor, fault, submission, r
       const { summary, ...core } = data;
       checkOutcome(core.outcome);
       if (core.review !== undefined) core.review = reviewOf(core.review);
+      const item = find(state, "items", core.itemId);
+      const digest = core.outcome === "success" && core.review && evidenceDigest(root, core.evidence);
+      if (digest) {
+        const previous = state.reports.find((report) => report.itemId === item.id && !report.history
+          && report.attemptId === (core.attemptId ?? item.attemptId) && report.specRevision === (core.specRevision ?? item.specRevision)
+          && report.evidenceDigest === digest && report.evidence[0] === core.evidence[0]
+          && (report.acceptance.status === "accepted" ? report.acceptance.by === core.review.reviewer
+            : item.review?.reportId === report.id && item.review.reviewer === core.review.reviewer));
+        if (previous) fail("DUPLICATE_REPORT", `同版報告已送驗（${previous.id}），保留原驗收紀錄`);
+      }
       const result = applyTaskOperation(root, state, command, core, now);
-      if (summary !== undefined) state.reports.find((report) => report.id === result.id).summary = summary;
+      const report = find(state, "reports", result.id);
+      if (digest) report.evidenceDigest = digest;
+      if (summary !== undefined) report.summary = summary;
       return result;
     }
     case "claim reconcile": return reconcileClaim(state, data, now, actor);
@@ -468,7 +503,7 @@ export const BATCH_COMMANDS = Object.freeze(["item add", "item update", "item mo
   "decision record", "question ask", "question answer", "question withdraw", "run start", "run submit", "run abort",
   "report submit", "report accept", "report reject", "report ack", "report withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "rename"]);
 const BATCH_FLAGS = { ...CORE_FLAG_OPTIONS, ...FORK_FLAG_OPTIONS };
-const NOT_IN_BATCH = new Set(["dir", "file", "json", "tasks-dir", "columns", "section", "todo-graph", "expand", "timeline", "over-quota", "yes", "preview", "ids", "header", "notes", "since", "class", "menu"]);
+const NOT_IN_BATCH = new Set(["handoff", "dir", "file", "json", "tasks-dir", "columns", "section", "todo-graph", "expand", "timeline", "over-quota", "yes", "preview", "ids", "header", "notes", "since", "class", "menu"]);
 const BATCH_REF = /^\$(\d+)$/;
 /** One batch entry `{ op, ...flags }` as parsed flag values; `"$N"` stands for the id entry N returned. Throws INVALID_COMMAND naming the field. */
 export function batchValues(entry, index, results = []) {

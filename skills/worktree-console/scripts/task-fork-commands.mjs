@@ -14,6 +14,7 @@ import { cardRefusal } from "./question-card.mjs";
 // Fork-only typed commands for the owner-facing records; the core command set stays untouched.
 export const FORK_COMMANDS = Object.freeze(["run abort", "rename", "question ask", "question withdraw", "report withdraw", "authorization record", "authorization use", "authorization revoke", "line add", "line close", "line reopen", "item wait", "item park", "item resume", "item supersede"]);
 export const FORK_FLAG_OPTIONS = Object.freeze({
+  handoff: { type: "string" }, sequence: { type: "string", multiple: true },
   "over-quota": { type: "boolean" }, "source-ref": { type: "string" },
   notes: { type: "string" }, header: { type: "boolean" },
   label: { type: "string" }, executor: { type: "string" }, mode: { type: "string" }, recommend: { type: "string" }, text: { type: "string" },
@@ -264,7 +265,7 @@ export function forkFlagEnvelope(operation, v, state) {
     case "question answer": return { data: { id: v.id, answer: v.answer, ...answerOperations(v) } };
     case "question withdraw": return { data: { id: v.id, reason: v.reason } };
     case "report withdraw": return { data: { id: v.id, reason: v.reason } };
-    case "decision record": return { data: { ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...(v.supersedes ? { supersedes: v.supersedes } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
+    case "decision record": return { data: { ...(v.sequence ? { sequence: v.sequence } : {}), ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...(v.supersedes ? { supersedes: v.supersedes } : {}), ...(v.item ? { affectedItemIds: [v.item] } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "authorization record": return { data: { ...(v.at !== undefined ? { at: v.at } : {}), text: v.text, sourceRef: v.source, ...one("scope"), ...(v.expires !== undefined ? { expiresAt: v.expires } : {}), ...(v.id ? { id: v.id } : {}) } };
     case "authorization use": return { data: { id: v.id } };
     case "authorization revoke": return { data: { id: v.id, ...(v.reason !== undefined ? { reason: v.reason } : {}) } };
@@ -486,6 +487,18 @@ function putOptions(question, options) {
 }
 const CARD_KEYS = ["subject", "situation", "ifUnanswered"];
 const oneLineText = (value, name) => text(value, name).replace(/[\p{Cc}\p{Zl}\p{Zp}\u200b-\u200c\u200e-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+/gu, " ").replace(/ {2,}/g, " ").trim();
+function questionDigest(state, question) {
+  if (!Array.isArray(question.affectedItemIds) || !question.affectedItemIds.length) return;
+  const scope = [...question.affectedItemIds].sort().map((id) => {
+    const item = find(state, "items", id);
+    const report = state.reports.findLast((entry) => entry.itemId === id && !entry.history && entry.attemptId === item.attemptId && entry.specRevision === item.specRevision);
+    return [id, item.attemptId, item.specRevision, item.titleFull ?? item.title, effectiveLineId(state, item), report?.id];
+  });
+  const options = question.optionsFull ?? question.options;
+  const { subject, situation, consequences, ifUnanswered, recommendation, via } = question;
+  const text = question.text.normalize("NFC").trim().replace(/[？?]$/, "");
+  return createHash("sha256").update(JSON.stringify({ scope, text, options, subject, situation, consequences, ifUnanswered, recommendation, via })).digest("hex");
+}
 function askQuestion(state, data) {
   keys(data, ["id", "text", "options", "recommendation", "sourceRef", "affectedItemIds", "subject", "situation", "consequences", "ifUnanswered", "via"]);
   if (data.options !== undefined && !Array.isArray(data.options)) fail("INVALID_COMMAND", "options 必須是陣列");
@@ -514,6 +527,12 @@ function askQuestion(state, data) {
   if (existing && data.options !== undefined && data.recommendation === undefined) delete question.recommendation;
   const refusal = cardRefusal(question);
   if (refusal) fail("QUESTION_INCOMPLETE", refusal);
+  const digest = questionDigest(state, question);
+  if (digest) {
+    const answered = state.questions.findLast((entry) => entry.status === "answered" && entry.questionDigest === digest);
+    if (answered) fail("QUESTION_ANSWERED", `同一工作與版本已有答覆（${answered.id}），請核對原答覆；適用範圍有變請寫明差異`);
+    question.questionDigest = digest;
+  } else delete question.questionDigest;
   if (existing) { Object.assign(existing, question); for (const key of Object.keys(existing)) if (!(key in question)) delete existing[key]; return { id: question.id, reasked: true }; }
   return add(state, "questions", question);
 }

@@ -47,6 +47,9 @@ panel, 「狀況」, `pending-hannah.md`, menus and `task handoff-doc` all print
 - 要驗收 lists one row per thing: leaves of one group, or reports on the same evidence (file or page), are one row; a newer
   report on the same evidence replaces the older pending one. Put the page or file she should look at in `--evidence`,
   not only in `--next`, so the rows merge. Steps you verify yourself (scouts, cleanups) are `--reviewer commander`.
+- Compare a saved handoff with `task status --handoff <file>`. Preserve the full `task handoff-doc` block including both HTML comments. Check marked changes against current records and live evidence before acting. An unreadable or older copy cannot justify a dispatch, approval or repeated question.
+- Record one confirmed queue with `task decision record --sequence <first-id> --sequence <second-id> --text <reason> --source-ref last`. In a batch, use an array for `sequence`. Include all remaining steps in order on a change, naming the previous decision with `--supersedes`. Supersede without a sequence to withdraw it. The order is for display only. Verify dependencies and permissions separately.
+- `task status --expand` lists the full queue and retained answers for open work. Link questions with `--item`. Compare meaning, target and scope before asking. On `QUESTION_ANSWERED` or `DUPLICATE_REPORT`, inspect the returned record instead of retrying. For new work state what changed in the question or report summary. Recheck old records and external evidence manually.
 - `task status` shows no ids; `--ids` adds them for you. `task sweep` lists questions that are incomplete, old, or moot
   (a settled claim), with `question ask --id …` and `question withdraw --id <q> --reason <…>` to settle them.
 

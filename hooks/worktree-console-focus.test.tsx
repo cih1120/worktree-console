@@ -2823,6 +2823,16 @@ const execution = {
   preview: ['訂單頁：姓名', '訂單頁：電話', '驗證：收件人'], total: 4, note: '分組清單，跨組先後未確認',
 }
 
+test('工作線確認的順序可見插單與原位置，未排工作不冒充下一步', async ($, on) => {
+  const plan = { ...execution, planned: 2, preview: ['第 1 步 修復（新插入）', '第 2 步 匯出（原第 1 步）', '未排 配色'], note: '已排 2 項，未排 1 項', total: 3 }
+  const { ui } = await demoUi($, on, 46, 40, {}, { execution: plan })
+  const screen = await rowText(ui, 'task-window')
+  expect(screen).toContain('已排 2 項，未排 1 項')
+  expect(screen).not.toContain('非執行承諾')
+  for (const item of plan.preview) expect(screen).toContain(item)
+  await ui.unmount()
+})
+
 test('正本工作線顯示版本、等你處理、執行順序與分組預覽，按 g 到完整待辦', async ($, on) => {
   const { ui } = await demoUi($, on, 46, 40, {}, { execution, freshness: { stale: true, observedAgoMs: 17 * 60000 } })
   expect(await rowText(ui, 'task-header')).toMatch(/版本 8.*資料 17 分前/)

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { age, pendingForHannah, questionCard } from "./question-card.mjs";
@@ -10,12 +11,13 @@ import { expandCodes } from "./task-names.mjs";
 // what runs, what waits on her (brief, 範本 C). The model only adds what the state does not hold.
 
 // policy.md sections a successor must not loosen, copied word for word.
+const NO_POLICY = "（找不到或無法讀取 policy.md）";
 const POLICY_HEADINGS = /^##\s*(不做|不要做|每次都要她當下點頭)/;
 
 /** The policy sections copied verbatim, or a line saying there is none. */
 export function policyLines(notes) {
   let text;
-  try { text = fs.readFileSync(path.join(notes, "policy.md"), "utf8"); } catch { return ["（筆記資料夾沒有 policy.md）"]; }
+  try { text = fs.readFileSync(path.join(notes, "policy.md"), "utf8"); } catch { return [NO_POLICY]; }
   const out = [];
   let keep = false;
   for (const line of text.split(/\r?\n/)) {
@@ -59,22 +61,39 @@ function runLines(state, now, say) {
   });
 }
 
-function queueLines(state, now, say) {
-  const { glance } = pendingForHannah(state, { now, say });
-  const { queued, parked, note } = queuePreview(state, { now, glance });
+function queueSnapshot(state, now, say) {
+  const { glance, answer, accept } = pendingForHannah(state, { now, say });
+  const { queued, parked, note, label, planned } = queuePreview(state, { now, glance });
   const items = new Map((state.items ?? []).map((item) => [item.id, item]));
   const lines = new Map((state.lines ?? []).map((line) => [line.id, line]));
-  const preview = queued.slice(0, 5).map((item) => namedItem(state, item, { items, lines, say }));
-  return [
+  const named = (item) => namedItem(state, item, { items, lines, say });
+  const labels = queued.map((item) => label(item, named));
+  const preview = labels.slice(0, planned ? 3 : 5);
+  const order = digest([queued.map((item, i) => [item.id, item.parentId, item.order, labels[i]]), parked.map((item) => item.id), note]);
+  const linesOut = [
     `排隊 ${queued.length} 項${queued.length > preview.length ? `（只列前 ${preview.length} 項）` : ""}｜暫放 ${parked.length} 項｜版次 ${state.revision}，接手時重讀 task status`,
     ...[note, preview.join("、")].filter(Boolean),
   ];
+  const reports = new Map((state.reports ?? []).map((report) => [report.id, report]));
+  const missingReport = state.items.some((item) => item.status === "review" && item.review?.reviewer === "Hannah"
+    && reports.get(item.review.reportId)?.itemId !== item.id);
+  const activity = {
+    questions: Array.isArray(state.questions) ? stableDigest(answer.map(({ id, card }) => [id, card])) : null,
+    runs: Array.isArray(state.runs) ? stableDigest(state.runs.filter(activeRun).map(({ id, itemId, status, executor, nextAction, resultFile }) =>
+      [id, itemId, status, executor, nextAction, resultFile])) : null,
+    reviews: missingReport || !Array.isArray(state.reports) || !Array.isArray(state.runs) ? null
+      : stableDigest(accept.flatMap((row) => [...row.items, ...row.replaced].map((item) =>
+        [item.id, item.attemptId, item.specRevision, item.review.reportId, reports.get(item.review.reportId)?.evidenceDigest]))),
+  };
+  return { order, lines: linesOut, queued, named, activity, shown: preview.length };
 }
 
 /** `task handoff-doc`: the sections a handoff copies from state, verbatim, in Chinese. */
 export function handoffDoc(state, { notes, now = Date.now(), names = new Map() }) {
   const say = (text) => expandCodes(text ?? "", names);
-  return [
+  const queue = queueSnapshot(state, now, say);
+  const policy = policyLines(notes);
+  const body = [
     `<!-- task handoff-doc：任務 revision ${state.revision}；以下三段由腳本照抄，交接文件原樣貼，不改寫、不翻譯 -->`,
     "## 待 Hannah（照抄任務狀態的題目卡）",
     "",
@@ -82,14 +101,89 @@ export function handoffDoc(state, { notes, now = Date.now(), names = new Map() }
     "",
     "## 不要做（照抄 policy.md）",
     "",
-    ...policyLines(notes),
+    ...policy,
     "",
     "## 在途（外派紀錄）",
     "",
     ...runLines(state, now, say),
     "",
-    ...queueLines(state, now, say),
+    ...queue.lines,
   ].join("\n");
+  const snapshot = JSON.stringify({
+    task: state.taskId && digest(state.taskId), revision: state.revision,
+    decisions: digest(state.decisions ?? []), count: state.decisions?.length ?? 0,
+    authorizations: activeAuthorizationsDigest(state, now),
+    activity: queue.activity, policy: digest(policy), order: queue.order, preview: queue.queued.slice(0, queue.shown).map((item) => digest(item.id).slice(0, 16)),
+  });
+  return `${body}\n<!-- handoff-check ${snapshot} ${digest([body, snapshot])} -->`;
+}
+
+function digest(value) {
+  return createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex");
+}
+
+function stableDigest(rows) {
+  return digest(rows.map((row) => JSON.stringify(row)).sort());
+}
+
+function activeAuthorizationsDigest(state, now) {
+  return digest((state.authorizations ?? []).filter((entry) =>
+    (entry.status ?? "active") === "active" && (!entry.expiresAt || Date.parse(entry.expiresAt) > now)));
+}
+
+export function checkHandoffDoc(state, { notes, document, now = Date.now(), names = new Map() }) {
+  const unknown = ["交接無法核對，資料缺漏或格式不符，請以目前的任務狀況為準。"];
+  const text = document?.replace(/\r\n/g, "\n") ?? "";
+  const starts = [...text.matchAll(/^<!-- task handoff-doc：/gm)];
+  const ends = [...text.matchAll(/^<!-- handoff-check (.+) ([a-f0-9]{64}) -->$/gm)];
+  if (starts.length !== 1 || !Array.isArray(state.items) || !state.taskId || !Number.isSafeInteger(state.revision)) return unknown;
+  if (!ends.length) {
+    const revision = Number(text.match(/^<!-- task handoff-doc：任務 revision (\d+)；/m)?.[1]);
+    if (Number.isSafeInteger(revision) && revision < state.revision) {
+      return [`交接無法核對任務身分，文件版次 ${revision} 低於目前 ${state.revision}，可能已過期。`];
+    }
+    return unknown;
+  }
+  if (ends.length !== 1) return unknown;
+  const [{ 1: snapshot, 2: checksum, index }] = ends;
+  const body = text.slice(starts[0].index, index - 1);
+  if (digest([body, snapshot]) !== checksum) return unknown;
+  let previous;
+  try { previous = JSON.parse(snapshot); } catch { return unknown; }
+  if (!previous?.task || !Number.isSafeInteger(previous.revision) || !previous.policy || !previous.order || !Array.isArray(previous.preview)) return unknown;
+  if (!previous.decisions || !previous.authorizations || !Number.isSafeInteger(previous.count)) return unknown;
+  if (previous.task !== digest(state.taskId)) return ["交接任務不符，請以目前的任務狀況為準。"];
+  const status = previous.revision === state.revision ? "一致" : previous.revision < state.revision ? "過期" : "超前";
+  const result = [`交接版次${status}（交接 ${previous.revision}，目前 ${state.revision}）`];
+  const policy = policyLines(notes);
+  if (policy[0] === NO_POLICY) result.push(`限制無法核對${NO_POLICY}`);
+  else if (previous.policy !== digest(policy)) result.push("限制已變動，目前規則如下", ...policy);
+  const decisions = state.decisions ?? [];
+  if (previous.decisions !== digest(decisions)) {
+    const added = digest(decisions.slice(0, previous.count)) === previous.decisions ? decisions.slice(previous.count) : [];
+    const superseded = new Set(added.flatMap((decision) => decision.supersedes ?? []));
+    const current = added.filter((decision) => !superseded.has(decision.id));
+    result.push(current.length ? `決策已變動，新增 ${current.length} 項有效決策，最新一項為「${current.at(-1).text}」` : "決策已變動，請重新核對任務決策。");
+  }
+  if (previous.authorizations !== activeAuthorizationsDigest(state, now)) result.push("授權已變動，請核對目前有效範圍，勿沿用舊交接。");
+  const queue = queueSnapshot(state, now, (text) => expandCodes(text ?? "", names));
+  const warnings = [
+    ["questions", "待答", "請以目前待答為準，勿重問舊題。"],
+    ["runs", "外派", "先核對中斷或未確認的結果，勿重派。"],
+    ["reviews", "待驗", "請核對目前的驗收報告，勿沿用舊版。"],
+  ];
+  for (const [key, name, warning] of warnings) {
+    if (!previous.activity?.[key] || !queue.activity[key]) result.push(`${name}無法核對，交接或目前資料缺漏。`);
+    else if (previous.activity[key] !== queue.activity[key]) result.push(`${name}已變動，${warning}`);
+  }
+  if (previous.order !== queue.order) {
+    result.push("排隊內容或順序已變動，目前預覽如下", ...queue.lines);
+    for (const [i, item] of queue.queued.entries()) {
+      const old = previous.preview.indexOf(digest(item.id).slice(0, 16));
+      if (old >= 0 && old !== i) result.push(`- ${queue.named(item)}｜清單位置由第 ${old + 1} 項移至第 ${i + 1} 項`);
+    }
+  }
+  return result;
 }
 
 const DONE_COMMANDS = new Set(["report accept", "item close", "report submit"]);
